@@ -20,6 +20,7 @@
  * If not, see <https://www.gnu.org/licenses/>.
 */
 
+#include "GraphDump.h"
 #include "Atlas.h"
 #include "Deterministic.h"
 #include <stdexcept>
@@ -62,6 +63,7 @@ namespace ORB_SLAM3
 
     void Atlas::CreateNewMap()
     {
+        GraphDump::NoteMapEvent("new_map"); // [P9-F]
         // Lock the map creation
         unique_lock<mutex> lock(mMutexAtlas);
         std::cout << "\n[Atlas]" << std::endl;

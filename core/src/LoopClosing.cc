@@ -20,6 +20,7 @@
  * If not, see <https://www.gnu.org/licenses/>.
 */
 
+#include "GraphDump.h"
 #include "LoopClosing.h"
 
 #include "Sim3Solver.h"
@@ -997,6 +998,7 @@ namespace ORB_SLAM3
 
     void LoopClosing::CorrectLoop()
     {
+        GraphDump::NoteMapEvent("loop_correction"); // [P9-F]
         // [P9-C] loop correction / map merge: person tracks are re-initialised (global BA and loop closing never touch person states)
         if (PedestrianParams::Enabled())
             mpCurrentKF->GetMap()->ResetPedestrians();
@@ -1238,6 +1240,7 @@ namespace ORB_SLAM3
 
     void LoopClosing::MergeLocal()
     {
+        GraphDump::NoteMapEvent("merge"); // [P9-F]
         // [P9-C] loop correction / map merge: person tracks are re-initialised (global BA and loop closing never touch person states)
         if (PedestrianParams::Enabled())
             mpCurrentKF->GetMap()->ResetPedestrians();
@@ -1818,6 +1821,7 @@ namespace ORB_SLAM3
 
     void LoopClosing::MergeLocalInertial()
     {
+        GraphDump::NoteMapEvent("merge"); // [P9-F]
         // [P9-C] loop correction / map merge: person tracks are re-initialised (global BA and loop closing never touch person states)
         if (PedestrianParams::Enabled())
             mpCurrentKF->GetMap()->ResetPedestrians();

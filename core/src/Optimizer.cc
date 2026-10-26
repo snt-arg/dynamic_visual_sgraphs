@@ -24,6 +24,7 @@
 #include "Converter.h"
 #include "Optimizer.h"
 #include "PedestrianBA.h"
+#include "GraphDump.h"
 #include "OptimizableTypes.h"
 
 #include <mutex>
@@ -4341,6 +4342,13 @@ namespace ORB_SLAM3
         float err_end = optimizer.activeRobustChi2();
         if (pbStopFlag)
             optimizer.setForceStopFlag(pbStopFlag);
+
+        // [P9-F] debug graph dump at the solution (default off)
+        if (GraphDump::Enabled())
+        {
+            std::vector<KeyFrame *> visKFs(lpOptVisKFs.begin(), lpOptVisKFs.end()), fixedKFs(lFixedKeyFrames.begin(), lFixedKeyFrames.end());
+            GraphDump::Maybe(optimizer, pKF, vpOptimizableKFs, visKFs, fixedKFs, pedGraph, PedestrianParams::Enabled());
+        }
 
         vector<pair<KeyFrame *, MapPoint *>> vToErase;
         vToErase.reserve(vpEdgesMono.size() + vpEdgesStereo.size());

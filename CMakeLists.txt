@@ -138,6 +138,7 @@ add_library(${PROJECT_NAME}_lib SHARED
   core/src/Utils.cc
   core/src/Pedestrians.cc
   core/src/PedestrianBA.cc
+  core/src/GraphDump.cc
   core/src/Config.cc
   core/src/Settings.cc
   core/src/GeoSemHelpers.cc

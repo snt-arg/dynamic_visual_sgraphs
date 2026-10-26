@@ -20,6 +20,7 @@
  * If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "GraphDump.h"
 #include "Tracking.h"
 #include "Deterministic.h"
 
@@ -1880,6 +1881,7 @@ namespace ORB_SLAM3
 
     void Tracking::Track()
     {
+        GraphDump::SetClock(mCurrentFrame.mTimeStamp); // [P9-F]
         if (bStepByStep)
         {
             std::cout << "Waiting for the next step in Tracking ..." << std::endl;
@@ -4149,6 +4151,7 @@ namespace ORB_SLAM3
 
     void Tracking::Reset(bool bLocMap)
     {
+        GraphDump::NoteMapEvent("reset"); // [P9-F]
         Verbose::PrintMess("System Reseting", Verbose::VERBOSITY_NORMAL);
 
         if (mpViewer)
@@ -4214,6 +4217,7 @@ namespace ORB_SLAM3
 
     void Tracking::ResetActiveMap(bool bLocMap)
     {
+        GraphDump::NoteMapEvent("reset_active_map"); // [P9-F]
         Verbose::PrintMess("Active map Reseting", Verbose::VERBOSITY_NORMAL);
         if (mpViewer)
         {
