@@ -70,6 +70,10 @@ static const double kHuber2D = std::sqrt(5.991), kHuber1D = std::sqrt(3.841);
 static const double DT = 0.1;
 static const bool STANCE = EnvD("P9H_STANCE", 0) != 0, FLON = EnvD("P9H_FL", 0) != 0;     // P9-H A7: stance footprints in the window (T1, T2, toe reprojection); FL factor on top
 static const double STANCE_RATE = EnvD("P9H_STANCE_RATE", 0.0115), FOOT_PX = 2.0, SIGMA_FL = EnvD("P9H_SIGMA_FL", 0.03), DELTA_FL = EnvD("P9H_DELTA_FL", 0.0);
+// P9-H offset diagnosis (p9h-fl-exp, diagnostic only): P9H_FOOTH > 0 sets the foot-keypoint height above the sole of BOTH feet to this value (0.053 = F1's delta_v: consistent offset);
+// P9H_NO_T1 / P9H_NO_T2 / P9H_NO_F2 drop that edge type from the graph
+static const double FOOTH = EnvD("P9H_FOOTH", 0.0);
+static const bool NO_T1 = EnvD("P9H_NO_T1", 0) != 0, NO_T2 = EnvD("P9H_NO_T2", 0) != 0, NO_F2 = EnvD("P9H_NO_F2", 0) != 0;
 static const double CROOT = 0.55, T1SIG = 0.02, T2SIG = 0.10;
 static const int NTRK = 4;
 // keypoint height above the sole: stance 0.03, swing SWING_BASE + 0.05 |N|; the mean of the two feet = (0.03 + SWING_BASE + 0.05 * 0.7979) / 2 = delta_v = 0.053 (spec: the vertical
@@ -332,10 +336,11 @@ static bool MakeWorld(const Scen &S, int seed, int nkf, double sigmaPt, World &W
             a.hR = 0.6 * a.hR + 0.8 * 0.015 * FOOT_SCALE * N(rng);
             const bool leftSwing = std::cos(a.phase) > 0;
             const double zL = std::max(0.0, (leftSwing ? 0.03 + (SWING_BASE - 0.03 + 0.05 * std::abs(N(rng))) * FOOT_SCALE : 0.03) + a.hL), zR = std::max(0.0, (leftSwing ? 0.03 : 0.03 + (SWING_BASE - 0.03 + 0.05 * std::abs(N(rng))) * FOOT_SCALE) + a.hR);
+            const double zLf = FOOTH > 0 ? FOOTH : zL, zRf = FOOTH > 0 ? FOOTH : zR;
             Eigen::Vector2d pL, pR;
             double dzL, dzR;
             const double flL = S.camClimb ? fl : S.terrain.Floor(fL(0)), flR = S.camClimb ? fl : S.terrain.Floor(fR(0));
-            const bool vL = Project(kf, Eigen::Vector3d(fL(0), fL(1), flL + zL), pL, dzL), vR = Project(kf, Eigen::Vector3d(fR(0), fR(1), flR + zR), pR, dzR);
+            const bool vL = Project(kf, Eigen::Vector3d(fL(0), fL(1), flL + zLf), pL, dzL), vR = Project(kf, Eigen::Vector3d(fR(0), fR(1), flR + zRf), pR, dzR);
             o.hasFoot = vL && vR && !S.noFeet;
             if (o.hasFoot)
             {
@@ -705,6 +710,7 @@ int main(int argc, char **argv)
                         rk->setDelta(kHuber2D);
                         re->setRobustKernel(rk);
                         opt.addEdge(re);
+                        if (!NO_T1) {
                         auto *t1 = new EdgePedTie1(CROOT, H0);
                         t1->setVertex(0, st[sn.w][k]);
                         t1->setVertex(1, fp.v);
@@ -714,6 +720,8 @@ int main(int argc, char **argv)
                         rk1->setDelta(kHuber1D);
                         t1->setRobustKernel(rk1);
                         opt.addEdge(t1);
+                        }
+                        if (!NO_T2) {
                         auto *t2 = new EdgePedTie2(CROOT, H0);
                         t2->setVertex(0, st[sn.w][k]);
                         t2->setVertex(1, fp.v);
@@ -723,6 +731,7 @@ int main(int argc, char **argv)
                         rk2->setDelta(kHuber1D);
                         t2->setRobustKernel(rk2);
                         opt.addEdge(t2);
+                        }
                     }
                     fps.push_back(fp);
                 }
@@ -845,7 +854,7 @@ int main(int argc, char **argv)
                     for (size_t c : kv.second)
                         mine.push_back(cs[c]);
                     const PlaneFit fit = RansacLevelPoints(pz, mine, z0, LP);
-                    if (fit.ok)
+                    if (fit.ok && !NO_F2)
                     {
                         std::vector<std::pair<double, int>> order;
                         for (int j : fit.inliers)
