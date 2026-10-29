@@ -148,6 +148,10 @@ namespace ORB_SLAM3
         // ones inside their robust threshold; keeps one record per call and process-wide totals.
         static void Account(const PedGraph &g, const char *kind, double stamp);
         static void DumpCounters(const std::string &path); // CSV: one row per BA call + a `total` row
+        // L7 latency (logging only): pedestrian graph size of the last Account call; ResetLastCall before a local BA, so a BA
+        // without a pedestrian graph reads zeros
+        static void ResetLastCall();
+        static void LastCall(long &nStates, long &nStatesFree, long &nEdges);
     };
 } // namespace ORB_SLAM3
 
