@@ -4333,6 +4333,11 @@ namespace ORB_SLAM3
                 pedKFs.push_back({k, true});
             pedGraph = PedestrianBA::Add(optimizer, pedKFs, pMap, /*metric=*/true, /*inertialPoses=*/true, /*mpVertexBase=*/iniMPid + 1);
         }
+        // L7 latency (logging only): upstream LocalInertialBA never fills these outputs (read only by LocalMapping's timing log)
+        num_OptKF = N + static_cast<int>(lpOptVisKFs.size());
+        countFixedKF = static_cast<int>(lFixedKeyFrames.size());
+        num_MPs = static_cast<int>(localMapPointList.size());
+        num_edges = static_cast<int>(vpEdgesMono.size() + vpEdgesStereo.size());
 
         optimizer.initializeOptimization();
         optimizer.computeActiveErrors();
