@@ -35,9 +35,36 @@
 #include <iomanip>
 #include <sstream>
 #include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include "PedestrianBA.h"
 
 namespace ORB_SLAM3
 {
+    namespace
+    {
+        // L7 latency (logging only): one CSV row per local BA call, written only when the environment variable P9L7_LBA_LOG names a
+        // file. Called from the local-mapping thread only.
+        void LogLBA(const KeyFrame *pKF, const char *kind, std::chrono::steady_clock::time_point t0, int nFixedKF, int nOptKF, int nMPs, int nEdges, bool aborted)
+        {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            static const char *path = std::getenv("P9L7_LBA_LOG");
+            if (!path)
+                return;
+            static std::ofstream f(path);
+            static bool header = false;
+            if (!header)
+            {
+                f << "kf_id,stamp,kind,wall_ms,kf_opt,kf_fixed,map_points,edges_orb,ped_states,ped_states_free,ped_edges,aborted\n";
+                header = true;
+            }
+            long nStates = 0, nStatesFree = 0, nPedEdges = 0;
+            PedestrianBA::LastCall(nStates, nStatesFree, nPedEdges);
+            f << pKF->mnId << "," << std::fixed << std::setprecision(9) << pKF->mTimeStamp << "," << kind << "," << std::setprecision(3) << ms << std::defaultfloat << ","
+              << nOptKF << "," << nFixedKF << "," << nMPs << "," << nEdges << "," << nStates << "," << nStatesFree << "," << nPedEdges << "," << (aborted ? 1 : 0) << "\n";
+            f.flush();
+        }
+    } // namespace
 
     LocalMapping::LocalMapping(System *pSys, Atlas *pAtlas, const float bMonocular, bool bInertial, const string &_strSeqName) : mpSystem(pSys), mbMonocular(bMonocular), mbInertial(bInertial), mbResetRequested(false), mbResetRequestedActiveMap(false), mbFinishRequested(false), mbFinished(true), mpAtlas(pAtlas), bInitializing(false),
                                                                                                                                  mbAbortBA(false), mbStopped(false), mbStopRequested(false), mbNotStop(false), mbAcceptKeyFrames(true),
@@ -174,14 +201,20 @@ namespace ORB_SLAM3
                             }
 
                             bool bLarge = ((mpTracker->GetMatchesInliers() > 75) && mbMonocular) || ((mpTracker->GetMatchesInliers() > 100) && !mbMonocular);
+                            PedestrianBA::ResetLastCall();
+                            const auto tLBA0 = std::chrono::steady_clock::now(); // L7 latency
                             Optimizer::LocalInertialBA(mpCurrentKeyFrame, &mbAbortBA, mpCurrentKeyFrame->GetMap(), num_FixedKF_BA, num_OptKF_BA, num_MPs_BA, num_edges_BA, bLarge, !mpCurrentKeyFrame->GetMap()->GetIniertialBA2());
+                            LogLBA(mpCurrentKeyFrame, "LIBA", tLBA0, num_FixedKF_BA, num_OptKF_BA, num_MPs_BA, num_edges_BA, mbAbortBA);
                             b_doneLBA = true;
                         }
                         else
                         {
+                            PedestrianBA::ResetLastCall();
+                            const auto tLBA0 = std::chrono::steady_clock::now(); // L7 latency
                             Optimizer::LocalBundleAdjustment(mpCurrentKeyFrame, &mbAbortBA, mpCurrentKeyFrame->GetMap(),
                                                              num_FixedKF_BA, num_OptKF_BA, num_MPs_BA, num_edges_BA,
                                                              SystemParams::GetParams()->markers.impact);
+                            LogLBA(mpCurrentKeyFrame, "LBA", tLBA0, num_FixedKF_BA, num_OptKF_BA, num_MPs_BA, num_edges_BA, mbAbortBA);
                             b_doneLBA = true;
                         }
                     }

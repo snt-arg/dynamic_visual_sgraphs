@@ -1212,7 +1212,22 @@ namespace ORB_SLAM3
         // inside the robust-kernel threshold: the Huber deltas of PedestrianBA.cc (chi2 95 %: 5.991 for 2 dof, 3.841 for 1 dof);
         // the WNA prior (6 dof, no kernel) uses its own 95 % chi2 (12.592)
         const double kActiveChi2[PedGraph::NTYPES] = {5.991, 3.841, 12.592, 5.991, 3.841, 3.841, 5.991, 3.841, 3.841, 3.841};
+        long gLastStates = 0, gLastStatesFree = 0, gLastEdges = 0; // L7 latency, under gLogMutex
     } // namespace
+
+    void PedestrianBA::ResetLastCall()
+    {
+        std::lock_guard<std::mutex> lk(gLogMutex);
+        gLastStates = gLastStatesFree = gLastEdges = 0;
+    }
+
+    void PedestrianBA::LastCall(long &nStates, long &nStatesFree, long &nEdges)
+    {
+        std::lock_guard<std::mutex> lk(gLogMutex);
+        nStates = gLastStates;
+        nStatesFree = gLastStatesFree;
+        nEdges = gLastEdges;
+    }
 
     void PedestrianBA::Account(const PedGraph &g, const char *kind, double stamp)
     {
@@ -1239,8 +1254,16 @@ namespace ORB_SLAM3
             gCreatedT[ty] += r.created[ty];
             gActiveT[ty] += act;
         }
+        long nFree = 0, nEdges = 0;
+        for (const auto &s : g.states)
+            nFree += s.fixed ? 0 : 1;
+        for (int ty = 0; ty < PedGraph::NTYPES; ++ty)
+            nEdges += r.created[ty];
         std::lock_guard<std::mutex> lk(gLogMutex);
         gCalls.push_back(r);
+        gLastStates = static_cast<long>(g.states.size());
+        gLastStatesFree = nFree;
+        gLastEdges = nEdges;
     }
 
     void PedestrianBA::DumpCounters(const std::string &path)
