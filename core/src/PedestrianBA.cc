@@ -20,6 +20,9 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include "Thirdparty/g2o/g2o/core/robust_kernel_impl.h"
 
 namespace ORB_SLAM3
@@ -167,6 +170,10 @@ namespace ORB_SLAM3
         };
         long gDetCall = 0;
         std::mutex gLogMutex;
+        // P9-N L2 (post hoc, logging only): the stamp of the keyframe whose local BA wrote the states (Account runs right before WriteBack with pKF->mTimeStamp), appended to the file named by
+        // P9N_WRITE_LOG as binary rows {kf id u64, track i32, pad i32, writer stamp f64} with write(2) (no allocation: the heap layout, hence the trajectories, must not change). Unset: nothing happens.
+        double gWriterStamp = 0;
+        int gWriteFd = -2;
 
         // Huber thresholds: the same chi2 95% values the local BAs use (Optimizer.cc:1994-1995 thHuber1D / thHuberMono).
         const double kHuber1D = std::sqrt(3.841);
@@ -1205,6 +1212,7 @@ namespace ORB_SLAM3
 
     void PedestrianBA::Account(const PedGraph &g, const char *kind, double stamp)
     {
+        gWriterStamp = stamp;
         CallRec r;
         r.kind = kind;
         r.stamp = stamp;
@@ -1284,6 +1292,22 @@ namespace ORB_SLAM3
         r.x = x;
         r.twc = twc;
         gLog[{kfId, track}] = r; // last write (ped_log.txt): unchanged behaviour
+        if (gWriteFd == -2)
+        {
+            const char *wp = std::getenv("P9N_WRITE_LOG");
+            gWriteFd = wp ? ::open(wp, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644) : -1;
+        }
+        if (gWriteFd >= 0)
+        {
+            struct
+            {
+                uint64_t kf;
+                int32_t tr, pad;
+                double tw;
+            } row = {static_cast<uint64_t>(kfId), static_cast<int32_t>(track), 0, gWriterStamp};
+            if (::write(gWriteFd, &row, sizeof(row)) != static_cast<ssize_t>(sizeof(row)))
+                std::fprintf(stderr, "[P9N_WRITE_LOG] short write\n");
+        }
         const auto fkey = std::make_tuple(mapId, epoch, kfId, track);
         if (gFirstLog.find(fkey) == gFirstLog.end()) // A3.1: first write only, never overwritten
         {
