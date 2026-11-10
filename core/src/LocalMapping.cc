@@ -35,6 +35,8 @@
 #include <iomanip>
 #include <sstream>
 #include <algorithm>
+#include <cstdio>
+#include <unistd.h>
 
 namespace ORB_SLAM3
 {
@@ -166,6 +168,24 @@ namespace ORB_SLAM3
                                 if ((mTinit < 10.f) && (dist < 0.02) && (elapsedSinceMapCreation > 3.0f))
                                 {
                                     std::cout << "[Mapping] Not enough motion for map initializing. Reseting..." << std::endl;
+                                    // P9-V3 (a) (logging only): one line per request, written with write(2) from a stack buffer (no allocation: the heap layout, hence the trajectories, must not
+                                    // change), after the std::endl above so the order in run.log is kept. Reads only values the condition above already read; nothing is modified.
+                                    {
+                                        KeyFrame *k0 = mpCurrentKeyFrame, *k1 = k0->mPrevKF, *k2 = k1->mPrevKF;
+                                        const Eigen::Vector3f c0 = k0->GetCameraCenter(), c1 = k1->GetCameraCenter(), c2 = k2->GetCameraCenter();
+                                        char nb[768];
+                                        const int nl = std::snprintf(nb, sizeof(nb),
+                                            "[NEMLOG] map=%d tinit=%.4f elapsed=%.4f dist=%.6f d01=%.6f d12=%.6f kfs=%lu ba1=%d ba2=%d "
+                                            "k0=%lu,%lu,%.9f,%.6f,%.6f,%.6f k1=%lu,%lu,%.9f,%.6f,%.6f,%.6f k2=%lu,%lu,%.9f,%.6f,%.6f,%.6f\n",
+                                            static_cast<int>(mpCurrentKeyFrame->GetMap()->GetId()), static_cast<double>(mTinit), static_cast<double>(elapsedSinceMapCreation), static_cast<double>(dist),
+                                            static_cast<double>((c1 - c0).norm()), static_cast<double>((c2 - c1).norm()), static_cast<unsigned long>(mpCurrentKeyFrame->GetMap()->KeyFramesInMap()),
+                                            static_cast<int>(mpCurrentKeyFrame->GetMap()->GetIniertialBA1()), static_cast<int>(mpCurrentKeyFrame->GetMap()->GetIniertialBA2()),
+                                            static_cast<unsigned long>(k0->mnId), static_cast<unsigned long>(k0->mnFrameId), static_cast<double>(k0->mTimeStamp), static_cast<double>(c0.x()), static_cast<double>(c0.y()), static_cast<double>(c0.z()),
+                                            static_cast<unsigned long>(k1->mnId), static_cast<unsigned long>(k1->mnFrameId), static_cast<double>(k1->mTimeStamp), static_cast<double>(c1.x()), static_cast<double>(c1.y()), static_cast<double>(c1.z()),
+                                            static_cast<unsigned long>(k2->mnId), static_cast<unsigned long>(k2->mnFrameId), static_cast<double>(k2->mTimeStamp), static_cast<double>(c2.x()), static_cast<double>(c2.y()), static_cast<double>(c2.z()));
+                                        if (nl > 0)
+                                            (void)!::write(1, nb, static_cast<size_t>(nl < static_cast<int>(sizeof(nb)) ? nl : static_cast<int>(sizeof(nb)) - 1));
+                                    }
                                     unique_lock<mutex> lock(mMutexReset);
                                     mbResetRequestedActiveMap = true;
                                     mpMapToReset = mpCurrentKeyFrame->GetMap();
