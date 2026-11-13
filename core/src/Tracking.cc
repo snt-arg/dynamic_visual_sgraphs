@@ -2236,7 +2236,7 @@ namespace ORB_SLAM3
                 if (mSensor == System::IMU_MONOCULAR || mSensor == System::IMU_STEREO || mSensor == System::IMU_RGBD)
                 {
                     Verbose::PrintMess("Track lost for less than one second...", Verbose::VERBOSITY_NORMAL);
-                    if (!pCurrentMap->isImuInitialized() || !pCurrentMap->GetIniertialBA2())
+                    if (!pCurrentMap->isImuInitialized())
                     {
                         cout << "IMU is not or recently initialized. Reseting active map..." << endl;
                         mpSystem->ResetActiveMap();
