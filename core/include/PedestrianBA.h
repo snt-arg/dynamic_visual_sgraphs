@@ -62,6 +62,17 @@ namespace ORB_SLAM3
             ped::VertexFloorLevel *v;
         };
         std::vector<LevelHandle> levels;
+        struct RevisitHandle // R16 floor revisit (only filled with Pedestrians.FloorSeparationM > 0): one level of this call, for the revisit log
+        {
+            int id;
+            ped::VertexFloorLevel *v;
+            bool revisit;                                      // vertex fixed, F1 kernel 1.345
+            double stamp, z0, medErr;                          // newest contact time of the window, stored height, median (contact height - stored height) of the level's contacts
+            int nContacts, nExt;                               // contacts of the level in the window; of these, outside the 3 sigma_a gate
+            double preMed, preLin;                             // F1 edges before the solve: median whitened residual norm, share beyond 1.345
+            std::vector<g2o::OptimizableGraph::Edge *> f1;
+        };
+        std::vector<RevisitHandle> revisits;
         std::vector<BiasHandle> biases; // P9-C3b: one per track with a bias vertex (written back to Map::SetPedBias)
         int nFloor = 0, nFloorNoObs = 0, nFloorNoZf = 0, nFloorNoNeighbours = 0, nFloorGrazing = 0;
         std::vector<g2o::OptimizableGraph::Edge *> edges;      // every edge added (for tests / logging)

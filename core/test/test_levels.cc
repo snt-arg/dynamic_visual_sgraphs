@@ -182,6 +182,53 @@ int main()
         { LevelStore st; LevelSet *S = setup(st, -1.0); const unsigned long e = st.Epoch(); st.Advance(); CHECK(st.Epoch() == e + 1 && st.Existing() == S && S->Levels().size() == 2, "Advance increments the epoch and keeps the set (Reset still destroys it)"); st.Reset(); CHECK(st.Existing() == nullptr && st.Epoch() == e + 2, "Reset destroys the set and increments the epoch"); }
     }
 
+    // ---- R16 floor revisit (Pedestrians.FloorSeparationM; orders of 16 and 17 Nov 2026)
+    {
+        LevelParams Q = TP(); Q.sigmaA = 0.0987; // the calibrated gate: 3 sigma_a = 0.296 m
+        auto mk = [&](LevelSet &S, double z, int tr) { auto a = Walk(tr, 12, 1.0, z, 0, 0, &g, 0.005), b = Walk(tr + 1, 12, 1.0, z, 0, 0, &g, 0.005); S.Update(a); S.Update(b); };
+        auto at = [](double h, int tr, double t = 1.0) { Contact c; c.track = tr; c.kf = 1000 + static_cast<unsigned long>(tr); c.t = t; c.x = 3; c.y = 0; c.h = h; return c; };
+        { LevelSet S(Q); S.SetFloorSeparation(2.5); mk(S, 0.0, 1); CHECK(S.Levels().size() == 1 && S.FloorSeparation() == 2.5, "revisit setup: one level at z ~ 0, F = 2.5");
+          const double z = S.Levels()[0].z; const int id = S.Levels()[0].id;
+          CHECK(S.Associate(at(z + 0.2, 50)) == id, "F = 2.5: a contact 0.2 m from the level is assigned (inside the 3 sigma_a gate, as before)");
+          CHECK(S.Associate(at(z + 0.5, 51)) == id, "F = 2.5: a contact 0.5 m from the only level is assigned to it");
+          CHECK(S.Associate(at(z + 1.0, 52)) == id && S.Associate(at(z - 1.0, 53)) == id, "F = 2.5: a contact 1.0 m above or below the only level is assigned to it");
+          CHECK(S.Associate(at(z + 1.3, 54)) == -1 && S.Associate(at(z - 1.3, 55)) == -1, "F = 2.5: a contact 1.3 m from the level (> F/2) is unassigned");
+          CHECK(S.Associate(at(z + 3.0, 56)) == -1, "F = 2.5: a contact 3.0 m from the level is unassigned");
+          Contact tr = at(z + 0.5, 57); tr.transitional = true; CHECK(S.Associate(tr) == -1, "F = 2.5: a transitional contact is never assigned");
+          auto a = Walk(60, 12, 1.0, z + 1.0, 0, 0, &g, 0.005), b = Walk(61, 12, 1.0, z + 1.0, 0, 0, &g, 0.005); S.Update(a); S.Update(b);
+          int as = 0; for (auto &x : a) as += x.level == id; for (auto &x : b) as += x.level == id;
+          CHECK(S.Levels().size() == 1 && S.PoolSize() == 0 && as == 24, "F = 2.5: 24 contacts from 2 tracks 1.0 m from the level found no level and are all assigned to it");
+          auto c = Walk(62, 12, 1.0, z + 1.3, 0, 0, &g, 0.005), d = Walk(63, 12, 1.0, z + 1.3, 0, 0, &g, 0.005); S.Update(c); S.Update(d);
+          CHECK(S.Levels().size() == 2, "F = 2.5: contacts 1.3 m from the level (> F/2) found a new level"); }
+        { LevelSet S(Q); mk(S, 0.0, 1); const double z = S.Levels()[0].z;
+          CHECK(S.FloorSeparation() == 0 && S.Associate(at(z + 0.2, 50)) == S.Levels()[0].id && S.Associate(at(z + 0.5, 51)) == -1 && S.Associate(at(z + 1.0, 52)) == -1, "F = 0: association is the 3 sigma_a gate only");
+          auto a = Walk(60, 12, 1.0, z + 1.0, 0, 0, &g, 0.005), b = Walk(61, 12, 1.0, z + 1.0, 0, 0, &g, 0.005); S.Update(a); S.Update(b);
+          CHECK(S.Levels().size() == 2 && !S.InRevisit(S.Levels()[0].id) && S.TakeRevisitEvents().empty(), "F = 0: contacts 1.0 m from the level found a second level; no revisit state"); }
+        { LevelSet S(Q); S.SetFloorSeparation(2.5); mk(S, 0.0, 1); mk(S, 2.0, 3); CHECK(S.Levels().size() == 2, "revisit setup: two levels 2.0 m apart (> F/2) both exist");
+          const int id0 = S.Levels()[0].id; const double z0 = S.Levels()[0].z;
+          CHECK(S.Associate(at(z0 + 1.0, 50)) == -1, "F = 2.5: a contact within F/2 of two levels is unassigned");
+          CHECK(S.Associate(at(z0 + 0.5, 51)) == id0, "F = 2.5: a contact within F/2 of exactly one of two levels is assigned to that one");
+          auto a = Walk(60, 12, 1.0, z0 + 1.0, 0, 0, &g, 0.005), b = Walk(61, 12, 1.0, z0 + 1.0, 0, 0, &g, 0.005); S.Update(a); S.Update(b);
+          CHECK(S.Levels().size() == 2 && S.PoolSize() == 24, "F = 2.5: a pooled cluster closer than F/2 to an existing level founds no level"); }
+        { LevelSet S(Q); S.SetFloorSeparation(2.5); mk(S, 0.0, 1); const int id = S.Levels()[0].id; const double z = S.Levels()[0].z; S.TakeRevisitEvents();
+          auto upd = [&](double h, int tr, double t) { std::vector<Contact> v{at(h, tr, t)}; S.Update(v); return v[0].level; };
+          CHECK(upd(z + 0.5, 70, 20.0) == id && !S.InRevisit(id) && S.TakeRevisitEvents().empty(), "a contact 0.5 m off after an 18 s gap is assigned but starts no revisit");
+          CHECK(upd(z + 0.5, 71, 60.0) == id && S.InRevisit(id), "a contact after a gap of more than 30 s starts a revisit");
+          auto ev = S.TakeRevisitEvents(); CHECK(ev.size() == 1 && ev[0].start && ev[0].id == id && std::abs(ev[0].err - 0.5) < 1e-9 && std::abs(ev[0].z - z) < 1e-12 && ev[0].n == 1, "START event: level, stored height, height error 0.5 m, 1 contact");
+          CHECK(upd(z + 0.4, 72, 61.0) == id && S.InRevisit(id) && S.TakeRevisitEvents().empty(), "a contact 0.4 m off keeps the revisit");
+          { std::vector<Contact> v{at(z + 0.1, 73, 62.0), at(z + 0.4, 74, 62.0)}; S.Update(v); CHECK(S.InRevisit(id), "one contact inside and one outside the gate keep the revisit"); }
+          CHECK(upd(z + 0.1, 75, 63.0) == id && !S.InRevisit(id), "every contact of the level inside 3 sigma_a ends the revisit");
+          ev = S.TakeRevisitEvents(); CHECK(ev.size() == 1 && !ev[0].start && ev[0].reason == 1, "END event, reason 1 (inside the gate)");
+          CHECK(upd(z + 0.5, 76, 70.0) == id && !S.InRevisit(id), "a contact 0.5 m off 7 s after the end starts no new revisit");
+          CHECK(upd(z + 0.5, 77, 110.0) == id && S.InRevisit(id), "a second revisit starts after another gap of more than 30 s");
+          CHECK(upd(z + 9.0, 78, 135.0) == -1 && S.InRevisit(id), "25 s without a contact of the level keep the revisit");
+          CHECK(upd(z + 9.0, 79, 141.0) == -1 && !S.InRevisit(id), "more than 30 s without a contact of the level end the revisit");
+          ev = S.TakeRevisitEvents(); CHECK(ev.size() == 2 && ev[0].start && !ev[1].start && ev[1].reason == 2, "START then END, reason 2 (no contact)");
+          CHECK(upd(z + 0.1, 80, 200.0) == id && !S.InRevisit(id), "a return inside the 3 sigma_a gate starts and ends in the same update");
+          ev = S.TakeRevisitEvents(); CHECK(ev.size() == 2 && ev[0].start && !ev[1].start && ev[1].reason == 1 && std::abs(S.Levels()[0].z - z) < 1e-12, "START and END logged; the stored height is not changed by the bookkeeping");
+          S.Clear(); CHECK(!S.InRevisit(id) && S.TakeRevisitEvents().empty() && S.FloorSeparation() == 2.5, "Clear drops the revisit state and keeps F"); }
+    }
+
     // ---- RANSAC
     {
         std::vector<Contact> cs = Walk(1, 6, 1.0, 0.0, 0, 0); std::vector<PointZ> pts; int id = 0; std::normal_distribution<double> N(0, 0.03); std::uniform_real_distribution<double> U(-1, 1);

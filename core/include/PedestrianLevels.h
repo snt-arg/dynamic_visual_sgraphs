@@ -169,10 +169,52 @@ namespace ORB_SLAM3
             int n = 0, otherN = 0;
         };
 
+        // R16 floor revisit (Pedestrians.FloorSeparationM = F > 0; orders of 16 and 17 Nov 2026). Logging record of a revisit start / end.
+        struct RevisitEvent
+        {
+            bool start = true;
+            int id = -1;
+            double t = 0;      // newest contact time of the Update that started / ended it
+            double z = 0;      // the level's stored (frozen) height
+            double err = 0;    // median (contact height - level height) of the level's contacts in that window; 0 with no contact
+            int n = 0;         // contacts of the level in that window
+            int reason = 0;    // end only: 1 = every contact of the level within assocK sigmaA, 2 = no contact for revisitGapS
+        };
+
         class LevelSet
         {
         public:
             explicit LevelSet(const LevelParams &p) : P(p), nextId(0) {}
+            // ---------------------------------------------------------------------------------------- R16 floor revisit
+            // F = 0 (default): nothing below is ever allocated or read. F > 0:
+            //  - association: a non-transitional contact outside the assocK sigmaA gate of every level but within F/2 of exactly one level is assigned to that level;
+            //  - founding: no level is created with its height closer than F/2 to an existing level;
+            //  - revisit: a level that had no contact for more than revisitGapS and receives one again is "in revisit" (the caller fixes its vertex at the stored height and does not
+            //    write a height back) until every contact of the level in the window is within assocK sigmaA of the stored height, or the level had no contact for revisitGapS.
+            static constexpr double revisitGapS = 30.0;
+            void SetFloorSeparation(double F)
+            {
+                if (!(F > 0))
+                    return;
+                if (!rb)
+                    rb.reset(new RevisitBook());
+                rb->F = F;
+            }
+            double FloorSeparation() const { return rb ? rb->F : 0.0; }
+            bool InRevisit(int id) const
+            {
+                if (!rb)
+                    return false;
+                const auto it = rb->st.find(id);
+                return it != rb->st.end() && it->second.active;
+            }
+            std::vector<RevisitEvent> TakeRevisitEvents()
+            {
+                std::vector<RevisitEvent> out;
+                if (rb)
+                    out.swap(rb->events);
+                return out;
+            }
             std::vector<LevelEvent> TakeEvents()
             {
                 std::vector<LevelEvent> out;
@@ -198,7 +240,16 @@ namespace ORB_SLAM3
                         best = L.id;
                     }
                 }
-                return best;
+                if (best >= 0 || !rb)
+                    return best;
+                int n = 0; // R16: within F/2 of exactly one level
+                for (const Level &L : levels)
+                    if (std::abs(c.h - L.z) < 0.5 * rb->F)
+                    {
+                        ++n;
+                        best = L.id;
+                    }
+                return n == 1 ? best : -1;
             }
 
             // One update: associate, pool the unassigned (non-transitional) contacts, create from the pool, merge. `pool` persists between calls (per map).
@@ -253,6 +304,8 @@ namespace ORB_SLAM3
                 for (Contact &c : cs) // contacts of merged levels and newly created ones
                     if (!c.transitional)
                         c.level = Associate(c);
+                if (rb)
+                    UpdateRevisits(cs);
                 return created;
             }
 
@@ -304,6 +357,14 @@ namespace ORB_SLAM3
                         hh.push_back(c->h);
                     std::sort(hh.begin(), hh.end());
                     const double med = hh.size() % 2 ? hh[hh.size() / 2] : 0.5 * (hh[hh.size() / 2 - 1] + hh[hh.size() / 2]);
+                    if (rb) // R16: no level closer than F/2 to an existing one
+                    {
+                        bool near = false;
+                        for (const Level &E : levels)
+                            near = near || std::abs(med - E.z) < 0.5 * rb->F;
+                        if (near)
+                            continue;
+                    }
                     Level L;
                     L.id = nextId++;
                     L.z = med;
@@ -403,6 +464,11 @@ namespace ORB_SLAM3
                 levels.clear();
                 pool.clear();
                 seen.clear();
+                if (rb)
+                {
+                    rb->st.clear();
+                    rb->events.clear();
+                }
             }
             size_t PoolSize() const { return pool.size(); }
 
@@ -414,6 +480,82 @@ namespace ORB_SLAM3
                         return L;
                 throw std::runtime_error("[Levels] unknown level id");
             }
+            // R16: revisit bookkeeping after the association of one Update. Times are contact (keyframe) times; "now" is the newest contact of the window.
+            void UpdateRevisits(const std::vector<Contact> &cs)
+            {
+                if (cs.empty())
+                    return;
+                double now = cs[0].t;
+                for (const Contact &c : cs)
+                    now = std::max(now, c.t);
+                for (auto it = rb->st.begin(); it != rb->st.end();) // levels merged away
+                    it = Has(it->first) ? std::next(it) : rb->st.erase(it);
+                for (const Level &L : levels)
+                {
+                    std::vector<double> d;
+                    double tNew = 0;
+                    for (const Contact &c : cs)
+                        if (c.level == L.id)
+                        {
+                            tNew = d.empty() ? c.t : std::max(tNew, c.t);
+                            d.push_back(c.h - L.z);
+                        }
+                    const bool known = rb->st.count(L.id) > 0;
+                    RevisitState &s = rb->st[L.id];
+                    RevisitEvent ev;
+                    ev.id = L.id;
+                    ev.t = now;
+                    ev.z = L.z;
+                    ev.n = static_cast<int>(d.size());
+                    if (!d.empty())
+                    {
+                        std::vector<double> o = d;
+                        std::sort(o.begin(), o.end());
+                        ev.err = o.size() % 2 ? o[o.size() / 2] : 0.5 * (o[o.size() / 2 - 1] + o[o.size() / 2]);
+                        if (!s.active && known && tNew - s.lastSeen > revisitGapS)
+                        {
+                            s.active = true;
+                            ev.start = true;
+                            rb->events.push_back(ev);
+                        }
+                        s.lastSeen = known ? std::max(s.lastSeen, tNew) : tNew;
+                        if (s.active)
+                        {
+                            bool all = true;
+                            for (double x : d)
+                                all = all && std::abs(x) < P.assocK * P.sigmaA;
+                            if (all)
+                            {
+                                s.active = false;
+                                ev.start = false;
+                                ev.reason = 1;
+                                rb->events.push_back(ev);
+                            }
+                        }
+                    }
+                    else if (!known)
+                        rb->st.erase(L.id); // never seen with a contact in a window yet: no state
+                    else if (s.active && now - s.lastSeen > revisitGapS)
+                    {
+                        s.active = false;
+                        ev.start = false;
+                        ev.reason = 2;
+                        rb->events.push_back(ev);
+                    }
+                }
+            }
+            struct RevisitState
+            {
+                bool active = false;
+                double lastSeen = 0;
+            };
+            struct RevisitBook
+            {
+                double F = 0;
+                std::map<int, RevisitState> st;
+                std::vector<RevisitEvent> events;
+            };
+            std::unique_ptr<RevisitBook> rb; // null unless SetFloorSeparation(F > 0) was called
             LevelParams P;
             std::set<std::pair<unsigned long, int>> seen;
             std::vector<Level> levels;

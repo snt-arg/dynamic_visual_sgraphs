@@ -173,6 +173,45 @@ namespace ORB_SLAM3
         const double kHuber2D = std::sqrt(5.991);
         // A person state closer than this to the image plane is not a usable measurement (root reprojection has a 1/z Jacobian).
         const double kMinDepthM = 0.5;
+        // R16 floor revisit: Huber threshold (whitened units) of the F1 edges of a level in revisit (order of 17 Nov 2026, decision 4)
+        const double kHuberRevisit = 1.345;
+        // R16 revisit log (only with Pedestrians.FloorSeparationM > 0 and the environment variable P9FR_LOG = path): rows BA (one per level with F1 edges per local BA, after the solve),
+        // START / END (revisit events)
+        FILE *FrLog()
+        {
+            static bool tried = false;
+            static FILE *f = nullptr;
+            if (!tried)
+            {
+                tried = true;
+                const char *p = std::getenv("P9FR_LOG");
+                if (p && *p)
+                {
+                    f = std::fopen(p, "a");
+                    if (f)
+                        std::fprintf(f, "kind,stamp,map,epoch,level,revisit,z,n_contacts,n_ext,med_err,n_f1,pre_med,pre_lin,post_med,post_lin,z_after,reason\n");
+                }
+            }
+            return f;
+        }
+        // median whitened residual norm and share beyond kHuberRevisit of a set of edges, at the current estimates
+        void F1Stats(const std::vector<g2o::OptimizableGraph::Edge *> &es, double &med, double &lin)
+        {
+            med = 0;
+            lin = 0;
+            if (es.empty())
+                return;
+            std::vector<double> r;
+            for (g2o::OptimizableGraph::Edge *e : es)
+            {
+                e->computeError();
+                r.push_back(std::sqrt(e->chi2()));
+                lin += r.back() > kHuberRevisit ? 1.0 : 0.0;
+            }
+            lin /= static_cast<double>(r.size());
+            std::sort(r.begin(), r.end());
+            med = r.size() % 2 ? r[r.size() / 2] : 0.5 * (r[r.size() / 2 - 1] + r[r.size() / 2]);
+        }
 
         struct Entry
         {
@@ -830,10 +869,24 @@ namespace ORB_SLAM3
                     }
                 std::lock_guard<std::mutex> lvLock(pMap->PedLevelsMutex());
                 ped::LevelSet &LS = pMap->PedLevels(LP);
+                const bool floorRevisit = P.floorSeparationM > 0 && !levelsShadow; // R16
+                if (floorRevisit)
+                    LS.SetFloorSeparation(P.floorSeparationM);
                 ped::FlagTransitional(cs, LP);
                 LS.Update(cs);
                 const unsigned long mapId = pMap->GetId();
                 G.levelEpoch = pMap->PedLevelsEpoch(); // read under the level mutex, together with the set (P9-L step 4)
+                if (floorRevisit)
+                    for (const ped::RevisitEvent &ev : LS.TakeRevisitEvents())
+                    {
+                        std::cout << "[Pedestrians] floor revisit " << (ev.start ? "START" : "END") << " level " << ev.id << " t " << std::fixed << ev.t << std::defaultfloat << " z " << ev.z << " err " << ev.err
+                                  << " n " << ev.n << " reason " << ev.reason << std::endl;
+                        if (FILE *f = FrLog())
+                        {
+                            std::fprintf(f, "%s,%.6f,%lu,%lu,%d,%d,%.6f,%d,,%.6f,,,,,,,%d\n", ev.start ? "START" : "END", ev.t, mapId, G.levelEpoch, ev.id, ev.start ? 1 : 0, ev.z, ev.n, ev.err, ev.reason);
+                            std::fflush(f);
+                        }
+                    }
                 const auto eventIt = std::max_element(cs.begin(), cs.end(), [](const ped::Contact &x, const ped::Contact &y) { return x.t < y.t; });
                 const double eventStamp = eventIt == cs.end() ? 0.0 : eventIt->t;
                 const unsigned long eventFrame = eventIt == cs.end() ? 0 : eventIt->frame;
@@ -947,13 +1000,15 @@ namespace ORB_SLAM3
                         for (const auto &lv : LS.Levels())
                             if (lv.id == lc.first)
                                 z0 = lv.z;
+                        const bool inRevisit = floorRevisit && LS.InRevisit(lc.first); // R16: the level keeps its stored height for the whole revisit
                         auto *vl = new ped::VertexFloorLevel();
                         vl->setId(nextId++);
                         vl->setEstimate(z0);
-                        vl->setFixed(false);
+                        vl->setFixed(inRevisit);
                         opt.addVertex(vl);
                         lvVert[lc.first] = vl;
                         G.levels.push_back({lc.first, vl});
+                        std::vector<g2o::OptimizableGraph::Edge *> rvEdges;
                         // F1 contact factors
                         for (size_t i : lc.second)
                         {
@@ -971,11 +1026,13 @@ namespace ORB_SLAM3
                             I(1, 1) = 1.0 / (P.floorSigmaPxV * P.floorSigmaPxV);
                             f1->setInformation(I);
                             auto *rk = new g2o::RobustKernelHuber();
-                            rk->setDelta(kHuber2D * P.huberScale);
+                            rk->setDelta(inRevisit ? kHuberRevisit : kHuber2D * P.huberScale);
                             f1->setRobustKernel(rk);
                             opt.addEdge(f1);
                             Tag(G, PedGraph::FLOOR, f1);
                             ++G.nFloor;
+                            if (floorRevisit)
+                                rvEdges.push_back(f1);
                             G.pxFloors.push_back({e.kf->mnId, cs[i].track, f1});
                             PxRec rec;
                             rec.stamp = e.kf->mTimeStamp;
@@ -983,6 +1040,30 @@ namespace ORB_SLAM3
                             rec.v = e.obs->footV;
                             std::lock_guard<std::mutex> lk(gLogMutex);
                             gPxLog[{e.kf->mnId, cs[i].track}] = rec;
+                        }
+                        if (floorRevisit)
+                        {
+                            PedGraph::RevisitHandle rh;
+                            rh.id = lc.first;
+                            rh.v = vl;
+                            rh.revisit = inRevisit;
+                            rh.stamp = eventStamp;
+                            rh.z0 = z0;
+                            rh.nContacts = 0;
+                            rh.nExt = 0;
+                            std::vector<double> d;
+                            for (const ped::Contact &k : cs)
+                                if (k.level == lc.first)
+                                {
+                                    d.push_back(k.h - z0);
+                                    rh.nExt += std::abs(k.h - z0) < LP.assocK * LP.sigmaA ? 0 : 1;
+                                }
+                            rh.nContacts = static_cast<int>(d.size());
+                            std::sort(d.begin(), d.end());
+                            rh.medErr = d.empty() ? 0.0 : (d.size() % 2 ? d[d.size() / 2] : 0.5 * (d[d.size() / 2 - 1] + d[d.size() / 2]));
+                            F1Stats(rvEdges, rh.preMed, rh.preLin);
+                            rh.f1.swap(rvEdges);
+                            G.revisits.push_back(std::move(rh));
                         }
                         // F2: RANSAC points of the level (never creates a level)
                         std::vector<ped::PointZ> pz;
@@ -1507,7 +1588,8 @@ namespace ORB_SLAM3
             const ped::LevelParams LP = ped::DesignLevelParams(PedestrianParams::Get().levelSigmaA, PedestrianParams::Get().levelSigmaPt, PedestrianParams::Get().levelSMax);
             std::vector<std::pair<int, double>> heights;
             for (const auto &lh : g.levels)
-                heights.push_back({lh.id, lh.v->estimate()});
+                if (!lh.v->fixed()) // R16: a level in revisit is fixed and no height is written back (never fixed with Pedestrians.FloorSeparationM 0)
+                    heights.push_back({lh.id, lh.v->estimate()});
             long skipped = 0;
             const bool applied = pMap->ApplyPedLevelHeights(g.levelEpoch, heights, LP, &skipped);
             std::lock_guard<std::mutex> lk(gLogMutex);
@@ -1523,6 +1605,18 @@ namespace ORB_SLAM3
                                 el.z = h.second;
                 }
         }
+        if (!g.revisits.empty())
+            if (FILE *f = FrLog())
+            {
+                for (const auto &rh : g.revisits) // R16 revisit log: one row per level with F1 edges of this BA
+                {
+                    double postMed = 0, postLin = 0;
+                    F1Stats(rh.f1, postMed, postLin);
+                    std::fprintf(f, "BA,%.6f,%lu,%lu,%d,%d,%.6f,%d,%d,%.6f,%zu,%.4f,%.4f,%.4f,%.4f,%.6f,\n", rh.stamp, pMap->GetId(), g.levelEpoch, rh.id, rh.revisit ? 1 : 0, rh.z0, rh.nContacts, rh.nExt, rh.medErr,
+                                 rh.f1.size(), rh.preMed, rh.preLin, postMed, postLin, rh.v->estimate());
+                }
+                std::fflush(f);
+            }
         for (const auto &h : g.pxFloors)
         {
             h.e->computeError(); // residual of the contact pixel at the solution
