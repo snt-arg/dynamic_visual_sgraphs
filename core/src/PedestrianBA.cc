@@ -175,6 +175,20 @@ namespace ORB_SLAM3
         const double kMinDepthM = 0.5;
         // R16 floor revisit: Huber threshold (whitened units) of the F1 edges of a level in revisit (order of 17 Nov 2026, decision 4)
         const double kHuberRevisit = 1.345;
+        // R16 task 1 (order of 17 Nov 2026, evidence run): information multiplier of the F1 edges of a level in revisit, from the environment variable P9FR_F1_INFO_SCALE (default 1 = unchanged)
+        double RevisitInfoScale()
+        {
+            static const double s = [] {
+                const char *p = std::getenv("P9FR_F1_INFO_SCALE");
+                const double v = (p && *p) ? std::atof(p) : 1.0;
+                if (!(v > 0))
+                    throw std::runtime_error("[Pedestrians] P9FR_F1_INFO_SCALE must be > 0");
+                if (v != 1.0)
+                    std::cout << "[Pedestrians] floor revisit: F1 information x " << v << " on revisit edges" << std::endl;
+                return v;
+            }();
+            return s;
+        }
         // R16 revisit log (only with Pedestrians.FloorSeparationM > 0 and the environment variable P9FR_LOG = path): rows BA (one per level with F1 edges per local BA, after the solve),
         // START / END (revisit events)
         FILE *FrLog()
@@ -1024,6 +1038,8 @@ namespace ORB_SLAM3
                             Eigen::Matrix2d I = Eigen::Matrix2d::Zero();
                             I(0, 0) = 1.0 / (P.floorSigmaPxU * P.floorSigmaPxU);
                             I(1, 1) = 1.0 / (P.floorSigmaPxV * P.floorSigmaPxV);
+                            if (inRevisit)
+                                I *= RevisitInfoScale(); // R16 task 1: default 1
                             f1->setInformation(I);
                             auto *rk = new g2o::RobustKernelHuber();
                             rk->setDelta(inRevisit ? kHuberRevisit : kHuber2D * P.huberScale);
