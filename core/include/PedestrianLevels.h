@@ -173,6 +173,11 @@ namespace ORB_SLAM3
         {
         public:
             explicit LevelSet(const LevelParams &p) : P(p), nextId(0) {}
+            // Level association rule (Pedestrians.FloorSeparationM = F; order of 19 Nov 2026, from p9-floor-revisit 4ad9fa7). F = 0 (default): unchanged. F > 0:
+            //  - association: a non-transitional contact outside the assocK sigmaA gate of every level but within F/2 of exactly one level is assigned to that level;
+            //  - founding: no level is created with its height closer than F/2 to an existing level.
+            void SetFloorSeparation(double F) { floorSep = F > 0 ? F : 0.0; }
+            double FloorSeparation() const { return floorSep; }
             std::vector<LevelEvent> TakeEvents()
             {
                 std::vector<LevelEvent> out;
@@ -198,7 +203,16 @@ namespace ORB_SLAM3
                         best = L.id;
                     }
                 }
-                return best;
+                if (best >= 0 || !(floorSep > 0))
+                    return best;
+                int n = 0; // within F/2 of exactly one level
+                for (const Level &L : levels)
+                    if (std::abs(c.h - L.z) < 0.5 * floorSep)
+                    {
+                        ++n;
+                        best = L.id;
+                    }
+                return n == 1 ? best : -1;
             }
 
             // One update: associate, pool the unassigned (non-transitional) contacts, create from the pool, merge. `pool` persists between calls (per map).
@@ -304,6 +318,14 @@ namespace ORB_SLAM3
                         hh.push_back(c->h);
                     std::sort(hh.begin(), hh.end());
                     const double med = hh.size() % 2 ? hh[hh.size() / 2] : 0.5 * (hh[hh.size() / 2 - 1] + hh[hh.size() / 2]);
+                    if (floorSep > 0) // no level closer than F/2 to an existing one
+                    {
+                        bool near = false;
+                        for (const Level &E : levels)
+                            near = near || std::abs(med - E.z) < 0.5 * floorSep;
+                        if (near)
+                            continue;
+                    }
                     Level L;
                     L.id = nextId++;
                     L.z = med;
@@ -421,6 +443,7 @@ namespace ORB_SLAM3
             int nextId;
             int merges = 0;
             std::vector<LevelEvent> events; // P9-H A2.3, logging only
+            double floorSep = 0;            // Pedestrians.FloorSeparationM (0 = off)
         };
 
         // ------------------------------------------------------------------------------------------- P9-L step 4: epoch guard

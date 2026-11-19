@@ -830,6 +830,8 @@ namespace ORB_SLAM3
                     }
                 std::lock_guard<std::mutex> lvLock(pMap->PedLevelsMutex());
                 ped::LevelSet &LS = pMap->PedLevels(LP);
+                if (P.floorSeparationM > 0 && !levelsShadow) // level association rule (default off: never called)
+                    LS.SetFloorSeparation(P.floorSeparationM);
                 ped::FlagTransitional(cs, LP);
                 LS.Update(cs);
                 const unsigned long mapId = pMap->GetId();

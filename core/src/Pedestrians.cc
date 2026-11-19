@@ -124,6 +124,15 @@ namespace ORB_SLAM3
                     throw std::runtime_error("[Pedestrians] levels: FloorMidDeltaM, FloorSigmaPx*, LevelSigmaA, LevelSigmaPt, LevelSMax must be > 0");
             if (p.footGateTau < 0)
                 throw std::runtime_error("[Pedestrians] Pedestrians.FootGateTau must be >= 0 (0 = gate off)");
+            {
+                // level association rule: optional, default 0 = off (an absent key and 0 are the same)
+                const cv::FileNode fsep = fs["Pedestrians.FloorSeparationM"];
+                p.floorSeparationM = fsep.empty() ? 0.0 : static_cast<double>(fsep);
+                if (p.floorSeparationM < 0)
+                    throw std::runtime_error("[Pedestrians] Pedestrians.FloorSeparationM must be >= 0 (0 = off)");
+                if (p.floorSeparationM > 0)
+                    std::cout << "[Pedestrians] level association rule ON: floor separation " << p.floorSeparationM << " m" << std::endl;
+            }
             const cv::FileNode ph = fs["Pedestrians.PlatformHeight"];
             const bool aliasPlatform = fm == "levels_platform";
             if (aliasPlatform && !ph.empty())
