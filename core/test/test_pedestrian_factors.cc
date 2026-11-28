@@ -860,6 +860,21 @@ static void OracleTests()
     set(false, false, true);
     CHECK(AnchorLogDepth(P, m, fx, z) && std::abs(z - sys_m) < 1e-12, "A-M: matched observation keeps the system z_m");
     CHECK(!AnchorLogDepth(P, u, fx, z), "A-M: unmatched observation adds no anchor edge");
+    // 28 Nov: OracleKeepUnmatched
+    {
+        bool g = true;
+        set(false, true, false);
+        P.oracleKeepUnmatched = true;
+        CHECK(AnchorLogDepth(P, m, fx, z, &g) && g && std::abs(z - std::log(6.25)) < 1e-12, "A-O2h: matched observation keeps the GT foot depth");
+        CHECK(AnchorLogDepth(P, u, fx, z, &g) && !g && std::abs(z - sys_u) < 1e-12, "A-O2h: unmatched observation keeps an edge with the system z_m");
+        set(true, false, false);
+        CHECK(AnchorLogDepth(P, u, fx, z, &g) && !g && std::abs(z - sys_u) < 1e-12, "keep + O1-r: unmatched observation uses 1.70");
+        set(false, false, false);
+        CHECK(AnchorLogDepth(P, u, fx, z, &g) && !g && std::abs(z - sys_u) < 1e-12 && AnchorLogDepth(P, m, fx, z, &g) && !g && std::abs(z - sys_m) < 1e-12, "keep without an oracle key: system z_m");
+        P.oracleKeepUnmatched = false;
+        set(false, true, false);
+        CHECK(!AnchorLogDepth(P, u, fx, z, &g), "keep 0: Part A behaviour (unmatched, no edge)");
+    }
     // the value reaches the edge: a map point at the GT foot depth (row ratio 1) gives e = 0 under O2
     set(false, true, false);
     {

@@ -67,9 +67,11 @@ namespace ORB_SLAM3
             p.oracleStature = opt01("Pedestrians.OracleStature");
             p.oracleRange = opt01("Pedestrians.OracleRange");
             p.oracleMatchedOnly = opt01("Pedestrians.OracleMatchedOnly");
+            p.oracleKeepUnmatched = opt01("Pedestrians.OracleKeepUnmatched");
             if (p.OracleAny())
                 std::cout << "[Pedestrians] ORACLE (diagnostic): stature " << p.oracleStature << ", range " << p.oracleRange << ", matched-only " << p.oracleMatchedOnly
-                          << " (anchor edges on matched observations only)" << std::endl;
+                          << ", keep-unmatched " << p.oracleKeepUnmatched
+                          << (p.oracleKeepUnmatched ? " (unmatched observations keep their anchor edge, system model)" : " (anchor edges on matched observations only)") << std::endl;
         }
         p.rootPxSigma = Req(fs, "Pedestrians.RootPxSigma");
         p.logDepthSigma = Req(fs, "Pedestrians.LogDepthSigma");

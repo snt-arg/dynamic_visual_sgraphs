@@ -435,11 +435,11 @@ namespace ORB_SLAM3
                         if (!(o.lpx > 0) || !o.hasFoot || !(o.footScore >= 0.3) || !(o.footV > c.cy + 5.0))
                             continue;
                         double logZm = 0;
-                        if (!AnchorLogDepth(P, o, c.fx, logZm))
-                        {
-                            ++G.nAnchorOracleUnmatched; // oracle arms: an observation without a GT match adds no anchor edge (no fallback)
-                            continue;
-                        }
+                        bool gtRange = false;
+                        if (P.OracleAny() && !o.oracleMatched)
+                            ++G.nAnchorOracleUnmatched; // oracle arms: a foot-qualifying observation without a GT match (counted with or without OracleKeepUnmatched)
+                        if (!AnchorLogDepth(P, o, c.fx, logZm, &gtRange))
+                            continue;              // oracle arm without OracleKeepUnmatched: no anchor edge for it (no fallback)
                         if (!candDone)
                         {
                             candDone = true;
@@ -487,6 +487,8 @@ namespace ORB_SLAM3
                         ea->setRobustKernel(rk);
                         opt.addEdge(ea);
                         G.anchors.push_back(ea);
+                        if (gtRange)
+                            ++G.nAnchorEdgesGtRange;
                         if (AL().path)
                         {
                             ea->computeError();
@@ -1383,12 +1385,12 @@ namespace ORB_SLAM3
             {
                 L.f = std::fopen(L.path, "w");
                 if (L.f)
-                    std::fprintf(L.f, "call,kind,stamp,n_obs_qualifying,n_no_vertex,n_edges,e_med_pre,e_q25_pre,e_q75_pre,huber_share_pre,e_med_post,e_q25_post,e_q75_post,huber_share_post,add_to_writeback_ms,n_oracle_unmatched\n");
+                    std::fprintf(L.f, "call,kind,stamp,n_obs_qualifying,n_no_vertex,n_edges,e_med_pre,e_q25_pre,e_q75_pre,huber_share_pre,e_med_post,e_q25_post,e_q75_post,huber_share_post,add_to_writeback_ms,n_oracle_unmatched,n_edges_gt_range\n");
             }
             if (L.f)
             {
-                std::fprintf(L.f, "%ld,%s,%.6f,%d,%d,%zu,%.6f,%.6f,%.6f,%.4f,%.6f,%.6f,%.6f,%.4f,%.3f,%d\n", L.n++, kind, stamp, g.nAnchorObs, g.nAnchorNoVertex, g.anchors.size(),
-                             g.anchorPre[0], g.anchorPre[1], g.anchorPre[2], g.anchorPre[3], post[0], post[1], post[2], post[3], dtMs, g.nAnchorOracleUnmatched);
+                std::fprintf(L.f, "%ld,%s,%.6f,%d,%d,%zu,%.6f,%.6f,%.6f,%.4f,%.6f,%.6f,%.6f,%.4f,%.3f,%d,%d\n", L.n++, kind, stamp, g.nAnchorObs, g.nAnchorNoVertex, g.anchors.size(),
+                             g.anchorPre[0], g.anchorPre[1], g.anchorPre[2], g.anchorPre[3], post[0], post[1], post[2], post[3], dtMs, g.nAnchorOracleUnmatched, g.nAnchorEdgesGtRange);
                 std::fflush(L.f);
             }
         }

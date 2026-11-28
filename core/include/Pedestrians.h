@@ -137,6 +137,9 @@ namespace ORB_SLAM3
         // stature enters a measurement: log-range edge and its initial depth, anchor, mask gate, innovation gate); OracleRange 1 = O2 (the anchor's z_m = the GT foot depth);
         // OracleMatchedOnly 1 = A-M. Any of the three: anchor edges only on matched observations (unmatched: no anchor edge; their range factor keeps StatureFixedM).
         bool oracleStature = false, oracleRange = false, oracleMatchedOnly = false;
+        // 28 Nov order (hybrid oracle): OracleKeepUnmatched 1 = in an oracle arm, an unmatched observation keeps its anchor edge with the system model f c_L StatureFixedM / l_px
+        // (matched observations keep their oracle value). Default 0 = Part A behaviour (unmatched: no anchor edge). No effect without an oracle key.
+        bool oracleKeepUnmatched = false;
         bool OracleAny() const { return oracleStature || oracleRange || oracleMatchedOnly; }
         // stature of one observation (O1-r: the matched GT person's recovered stature, else StatureFixedM)
         double ObsStature(const PedObs &o) const { return (oracleStature && o.oracleMatched) ? o.oracleH : statureFixedM; }
@@ -151,11 +154,15 @@ namespace ORB_SLAM3
 
     // P9-Z Part A: the anchor's measurement for one qualifying observation. Returns false when the observation adds no anchor edge (an oracle key is on and the observation has
     // no GT match: no fallback); else logZm = log z_m, z_m = the GT foot depth (OracleRange) or f c_L H / l_px with H = ObsStature (OracleStature) or StatureFixedM.
-    inline bool AnchorLogDepth(const PedestrianParams &P, const PedObs &o, double fx, double &logZm)
+    // gtRange (optional): set to true when logZm is the GT foot depth (OracleRange on a matched observation).
+    inline bool AnchorLogDepth(const PedestrianParams &P, const PedObs &o, double fx, double &logZm, bool *gtRange = nullptr)
     {
-        if (P.OracleAny() && !o.oracleMatched)
+        if (P.OracleAny() && !o.oracleMatched && !P.oracleKeepUnmatched)
             return false;
-        logZm = P.oracleRange ? std::log(o.oracleZ) : std::log(fx) + std::log(P.skelOverStature) + std::log(P.ObsStature(o)) - std::log(o.lpx);
+        const bool gt = P.oracleRange && o.oracleMatched;   // unmatched + OracleKeepUnmatched: ObsStature(o) = StatureFixedM, the system model
+        if (gtRange)
+            *gtRange = gt;
+        logZm = gt ? std::log(o.oracleZ) : std::log(fx) + std::log(P.skelOverStature) + std::log(P.ObsStature(o)) - std::log(o.lpx);
         return true;
     }
 
