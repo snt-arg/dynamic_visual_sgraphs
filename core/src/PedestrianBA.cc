@@ -184,6 +184,18 @@ namespace ORB_SLAM3
             return a;
         }
         const double kAnchorHuber = 1.345; // in units of sigma (the information is 1 / sigma^2)
+        // 28 Nov (17:10 order, logging only): one row per anchor edge per call, written only when the environment variable P9_ANCHOR_EDGE_LOG names a file
+        struct AnchorEdgeLog
+        {
+            const char *path = nullptr;
+            std::FILE *f = nullptr;
+            AnchorEdgeLog() { path = std::getenv("P9_ANCHOR_EDGE_LOG"); }
+        };
+        AnchorEdgeLog &AEL()
+        {
+            static AnchorEdgeLog a;
+            return a;
+        }
         double NowS() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
         // median, q25, q75 (linear interpolation, as numpy) of v and the share of |v| > th; zeros when empty
         void AnchorStats(std::vector<double> v, double th, double out[4])
@@ -480,6 +492,21 @@ namespace ORB_SLAM3
                         ea->setRobustKernel(rk);
                         opt.addEdge(ea);
                         G.anchors.push_back(ea);
+                        if (AEL().path)
+                        {
+                            PedGraph::AnchorEdgeRec r;
+                            r.kf = g.kf->mnId; r.mp = std::get<1>(m); r.track = o.trackId; r.nSel = static_cast<int>(selPts.size()); r.stamp = g.kf->mTimeStamp;
+                            r.zMetric = c.fx * P.skelOverStature * P.statureFixedM / o.lpx; r.zMapPre = std::get<0>(m); r.ratio = std::exp(std::get<2>(m));
+                            r.footU = o.footU; r.footV = o.footV; r.footScore = o.footScore; r.lpx = o.lpx; r.maskH = o.maskH; r.rootU = o.rootU; r.rootV = o.rootV;
+                            const Eigen::Vector3d X = pv->estimate(), Xc = Rcw * X + tcw, Cw = -Rcw.transpose() * tcw;
+                            for (int a = 0; a < 3; ++a)
+                            {
+                                r.pc[a] = Xc(a); r.pw[a] = X(a); r.cw[a] = Cw(a);
+                            }
+                            ea->computeError();
+                            r.e0 = ea->error()(0);
+                            G.anchorRecs.push_back(r);
+                        }
                         if (AL().path)
                         {
                             ea->computeError();
@@ -1369,6 +1396,28 @@ namespace ORB_SLAM3
             }
             double post[4];
             AnchorStats(e1, kAnchorHuber * PedestrianParams::Get().scaleAnchorSigma, post);
+            if (AEL().path && g.anchorRecs.size() == g.anchors.size() && !g.anchors.empty())
+            {
+                std::lock_guard<std::mutex> lk(gLogMutex);
+                AnchorEdgeLog &EL = AEL();
+                if (!EL.f)
+                {
+                    EL.f = std::fopen(EL.path, "w");
+                    if (EL.f)
+                        std::fprintf(EL.f, "call,kind,call_stamp,kf_id,kf_stamp,track,mp_id,n_sel,z_metric,z_map_pre,z_map_post,row_ratio,e_pre,e_post,foot_u,foot_v,foot_score,lpx,mask_h,root_u,root_v,pc_x,pc_y,pc_z,pw_x,pw_y,pw_z,cw_x,cw_y,cw_z\n");
+                }
+                if (EL.f)
+                {
+                    for (size_t i = 0; i < g.anchors.size(); ++i)
+                    {
+                        const PedGraph::AnchorEdgeRec &r = g.anchorRecs[i];
+                        std::fprintf(EL.f, "%ld,%s,%.6f,%lu,%.6f,%d,%lu,%d,%.5f,%.5f,%.5f,%.5f,%.6f,%.6f,%.2f,%.2f,%.3f,%.3f,%.1f,%.2f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+                                     AL().n, kind, stamp, r.kf, r.stamp, r.track, r.mp, r.nSel, r.zMetric, r.zMapPre, r.zMetric * std::exp(e1[i]), r.ratio, r.e0, e1[i], r.footU, r.footV,
+                                     r.footScore, r.lpx, r.maskH, r.rootU, r.rootV, r.pc[0], r.pc[1], r.pc[2], r.pw[0], r.pw[1], r.pw[2], r.cw[0], r.cw[1], r.cw[2]);
+                    }
+                    std::fflush(EL.f);
+                }
+            }
             const double dtMs = 1e3 * (NowS() - g.anchorT0);
             std::lock_guard<std::mutex> lk(gLogMutex);
             AnchorLog &L = AL();

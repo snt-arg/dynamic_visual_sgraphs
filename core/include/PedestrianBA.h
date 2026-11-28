@@ -66,6 +66,16 @@ namespace ORB_SLAM3
         int nFloor = 0, nFloorNoObs = 0, nFloorNoZf = 0, nFloorNoNeighbours = 0, nFloorGrazing = 0;
         // R16 scale anchor (prototype): its edges are kept apart from `edges` / `byType` (the counters file and the edge totals of the other factors are unchanged)
         std::vector<g2o::OptimizableGraph::Edge *> anchors;
+        // 28 Nov (17:10 order, logging only): per-edge record of each anchor edge, aligned with `anchors`; filled only when P9_ANCHOR_EDGE_LOG names a file
+        struct AnchorEdgeRec
+        {
+            unsigned long kf = 0, mp = 0;
+            int track = -1, nSel = 0;
+            double stamp = 0, zMetric = 0, zMapPre = 0, ratio = 0, e0 = 0;
+            double footU = 0, footV = 0, footScore = 0, lpx = 0, maskH = 0, rootU = 0, rootV = 0;
+            double pc[3] = {0, 0, 0}, pw[3] = {0, 0, 0}, cw[3] = {0, 0, 0}; // map point in the camera / world frame, camera centre in the world frame (before the solve)
+        };
+        std::vector<AnchorEdgeRec> anchorRecs;
         int nAnchorObs = 0, nAnchorNoVertex = 0;               // qualifying observations (T4 rule) in the window; of them, without an edge because the chosen point has no vertex in this BA
         bool anchorLogged = false;                             // a log row is pending for this call (P9_ANCHOR_LOG set)
         double anchorT0 = 0, anchorPre[4] = {0, 0, 0, 0};      // steady-clock time at Add; median, q25, q75 of e and share with |e| > 1.345 sigma before the solve
