@@ -778,8 +778,8 @@ namespace ORB_SLAM3
 
         // Anchor v2 edge. Vertices: (0) g2o::VertexSBAPointXYZ, the accepted floor point, (1) camera pose of the observing keyframe.  e = log z - log z_m, z = AnchorV2Depth
         // (the measured foot ray dc is a constant), _measurement = log z_m.  With a = up_c . Xc, b = up_c . dc:  de = da / a - db / b;
-        // de/dX = e_z^T / a (up_c^T Rcw = e_z^T);  de/dxi = (up_c^T M(X) + Xc^T U) / a - (dc^T U) / b,  M(Y) = dXc/dxi of a fixed world point Y (PoseTraits::dXc),
-        // U = d up_c / dxi = M(e_z) - M(0) (Xc is affine in the world point for both pose types).
+        // de/dX = e_z^T / a (up_c^T Rcw = e_z^T);  de/dxi = (up_c^T M + Xc^T U) / a - (dc^T U) / b,  M = dXc/dxi of the point (PoseTraits::dXc, argument = its camera-frame
+        // position), U = d up_c / dxi = dXc(Rcw e_z + tcw) - dXc(tcw) (Xc is affine in the world point for both pose types).
         template <class PoseV>
         class EdgePedScaleAnchorV2 : public g2o::BaseBinaryEdge<1, double, g2o::VertexSBAPointXYZ, PoseV>
         {
@@ -810,8 +810,9 @@ namespace ORB_SLAM3
                 const Eigen::Vector3d X = static_cast<const g2o::VertexSBAPointXYZ *>(this->_vertices[0])->estimate();
                 const Eigen::Vector3d up = Rcw.col(2), Xc = Rcw * X + tcw;
                 const double a = up.dot(Xc), b = up.dot(dc);
-                const Eigen::Matrix<double, 3, 6> M = PoseTraits<PoseV>::dXc(C, X);
-                const Eigen::Matrix<double, 3, 6> U = PoseTraits<PoseV>::dXc(C, Eigen::Vector3d::UnitZ()) - PoseTraits<PoseV>::dXc(C, Eigen::Vector3d::Zero());
+                // PoseTraits::dXc takes the camera-frame point: M = dXc(Xc), U = dXc(Xc of e_z) - dXc(Xc of the origin) = dXc(up + tcw) - dXc(tcw)
+                const Eigen::Matrix<double, 3, 6> M = PoseTraits<PoseV>::dXc(C, Xc);
+                const Eigen::Matrix<double, 3, 6> U = PoseTraits<PoseV>::dXc(C, up + tcw) - PoseTraits<PoseV>::dXc(C, tcw);
                 this->_jacobianOplusXi = Eigen::RowVector3d(0, 0, 1) / a;
                 this->_jacobianOplusXj = (up.transpose() * M + Xc.transpose() * U) / a - (dc.transpose() * U) / b;
             }
