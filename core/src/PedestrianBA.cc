@@ -423,6 +423,7 @@ namespace ORB_SLAM3
             {
                 const double sig = P.scaleAnchorSigma;
                 std::vector<double> e0;
+                if (!P.scaleAnchorFloorV2)
                 for (const PedGraphKF &g : kfs)
                 {
                     if (!g.kf->mpPedFrame || g.kf->isBad())
@@ -499,6 +500,101 @@ namespace ORB_SLAM3
                             r.zMetric = c.fx * P.skelOverStature * P.statureFixedM / o.lpx; r.zMapPre = std::get<0>(m); r.ratio = std::exp(std::get<2>(m));
                             r.footU = o.footU; r.footV = o.footV; r.footScore = o.footScore; r.lpx = o.lpx; r.maskH = o.maskH; r.rootU = o.rootU; r.rootV = o.rootV;
                             const Eigen::Vector3d X = pv->estimate(), Xc = Rcw * X + tcw, Cw = -Rcw.transpose() * tcw;
+                            for (int a = 0; a < 3; ++a)
+                            {
+                                r.pc[a] = Xc(a); r.pw[a] = X(a); r.cw[a] = Cw(a);
+                            }
+                            ea->computeError();
+                            r.e0 = ea->error()(0);
+                            G.anchorRecs.push_back(r);
+                        }
+                        if (AL().path)
+                        {
+                            ea->computeError();
+                            e0.push_back(ea->error()(0));
+                        }
+                    }
+                }
+                else
+                {
+                    // 29 Nov anchor v2 (Pedestrians.ScaleAnchorFloorV2: 1; PedestrianFactors.h AnchorV2Select / EdgePedScaleAnchorV2). Same qualifying observations as above (valid
+                    // l_px, foot score >= 0.3, foot row > cy + 5); the floor point is re-chosen in this call among this BA's map-point vertices (ids >= mpVertexBase, created
+                    // before any pedestrian vertex), so a point that is not a vertex can never be chosen. Counters: nAnchorObs = qualifying observations, nAnchorNoVertex =
+                    // qualifying observations without an edge (no candidate, rejected by the floor test, < 3 candidates in the call, or a ray that does not point down).
+                    std::vector<ped::AnchorV2Pt> pts;
+                    for (const auto &kv : opt.vertices())
+                        if (kv.first >= static_cast<int>(mpVertexBase))
+                            if (auto *pv = dynamic_cast<g2o::VertexSBAPointXYZ *>(kv.second))
+                                pts.push_back({static_cast<unsigned long>(kv.first) - mpVertexBase, pv->estimate()});
+                    struct V2Obs
+                    {
+                        const PedGraphKF *g;
+                        const PedObs *o;
+                        PoseV *vpose;
+                        Eigen::Matrix3d Rcw;
+                        Eigen::Vector3d tcw, dc;
+                        double fx;
+                    };
+                    std::vector<V2Obs> vo;
+                    std::vector<ped::AnchorV2Obs> ao;
+                    for (const PedGraphKF &g : kfs)
+                    {
+                        if (!g.kf->mpPedFrame || g.kf->isBad())
+                            continue;
+                        auto *vpose = dynamic_cast<PoseV *>(opt.vertex(g.kf->mnId));
+                        if (!vpose)
+                            continue;
+                        const Cam c = CameraOf(g.kf);
+                        Eigen::Matrix3d Rcw;
+                        Eigen::Vector3d tcw;
+                        ped::PoseTraits<PoseV>::Get(vpose, Rcw, tcw);
+                        for (const PedObs &o : g.kf->mpPedFrame->obs)
+                        {
+                            if (!(o.lpx > 0) || !o.hasFoot || !(o.footScore >= 0.3) || !(o.footV > c.cy + 5.0))
+                                continue;
+                            ++G.nAnchorObs;
+                            const Eigen::Vector3d dc((o.footU - c.cx) / c.fx, (o.footV - c.cy) / c.fy, 1.0);
+                            vo.push_back({&g, &o, vpose, Rcw, tcw, dc, c.fx});
+                            ao.push_back({-Rcw.transpose() * tcw, (Rcw.transpose() * dc).normalized()});
+                        }
+                    }
+                    std::vector<ped::AnchorV2Pt> spts;
+                    const ped::AnchorV2Sel S = ped::AnchorV2Select(ao, pts, 0.05, 0.1, 3, &spts);
+                    for (size_t i = 0; i < vo.size(); ++i)
+                    {
+                        const long j = S.accepted[i];
+                        const V2Obs &q = vo[i];
+                        if (j < 0 || !(ao[i].d(2) < 0))
+                        {
+                            ++G.nAnchorNoVertex;
+                            continue;
+                        }
+                        auto *pv = dynamic_cast<g2o::VertexSBAPointXYZ *>(opt.vertex(static_cast<int>(spts[j].id + mpVertexBase)));
+                        if (!pv)
+                        {
+                            ++G.nAnchorNoVertex;
+                            continue;
+                        }
+                        const PedObs &o = *q.o;
+                        auto *ea = new ped::EdgePedScaleAnchorV2<PoseV>();
+                        ea->dc = q.dc;
+                        ea->setVertex(0, pv);
+                        ea->setVertex(1, q.vpose);
+                        ea->setMeasurement(std::log(q.fx) + std::log(P.skelOverStature) + std::log(P.statureFixedM) - std::log(o.lpx));
+                        ea->setInformation(Eigen::Matrix<double, 1, 1>::Identity() / (sig * sig));
+                        auto *rk = new g2o::RobustKernelHuber();
+                        rk->setDelta(kAnchorHuber);
+                        ea->setRobustKernel(rk);
+                        opt.addEdge(ea);
+                        G.anchors.push_back(ea);
+                        if (AEL().path)
+                        {
+                            // v2 record: n_sel = candidates in the call, z_map_pre = the transferred depth, row_ratio = transferred depth / the point's own optical depth
+                            PedGraph::AnchorEdgeRec r;
+                            const Eigen::Vector3d X = pv->estimate(), Xc = q.Rcw * X + q.tcw, Cw = -q.Rcw.transpose() * q.tcw;
+                            r.kf = q.g->kf->mnId; r.mp = spts[j].id; r.track = o.trackId; r.nSel = S.nCand; r.stamp = q.g->kf->mTimeStamp;
+                            r.zMetric = q.fx * P.skelOverStature * P.statureFixedM / o.lpx; r.zMapPre = ea->Depth(); r.ratio = r.zMapPre / Xc(2);
+                            r.footU = o.footU; r.footV = o.footV; r.footScore = o.footScore; r.lpx = o.lpx; r.maskH = o.maskH; r.rootU = o.rootU; r.rootV = o.rootV;
                             for (int a = 0; a < 3; ++a)
                             {
                                 r.pc[a] = Xc(a); r.pw[a] = X(a); r.cw[a] = Cw(a);

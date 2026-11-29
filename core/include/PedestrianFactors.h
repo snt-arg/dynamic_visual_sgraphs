@@ -18,10 +18,12 @@
 #ifndef PEDESTRIAN_FACTORS_H
 #define PEDESTRIAN_FACTORS_H
 
+#include <algorithm>
 #include <cmath>
 #include <istream>
 #include <stdexcept>
 #include <ostream>
+#include <vector>
 
 #include <Eigen/Dense>
 
@@ -692,6 +694,126 @@ namespace ORB_SLAM3
                 const double z = X(2) > 1e-6 ? X(2) : 1e-6;
                 this->_jacobianOplusXi = Rcw.row(2) / z;
                 this->_jacobianOplusXj = PoseTraits<PoseV>::dXc(static_cast<const PoseV *>(this->_vertices[1]), X).row(2) / z;
+            }
+        };
+
+
+        // 29 Nov (anchor v2, Pedestrians.ScaleAnchorFloorV2: 1). Floor-point selection of one BA call, gravity-aligned world frame (z up). Pure function (unit-tested).
+        //   obs[i]: camera centre C and unit foot ray d (world) of qualifying observation i;  pts: this BA's map-point vertices (id, world position), any order.
+        //   1. candidate of i: the point P with (P - C)_z < 0 (below the camera), (P - C).d > 0 and perpendicular distance from the ray <= rayTol |P - C|, nearest the ray
+        //      (smallest perpendicular distance; ties by id);
+        //   2. h_floor = median of the candidates' z (lower middle for an even count); fewer than minCand candidates: nothing accepted;
+        //   3. accepted iff C_z - h_floor > 0 and |P_z - h_floor| <= floorTol (C_z - h_floor).
+        struct AnchorV2Obs
+        {
+            Eigen::Vector3d C, d;
+        };
+        struct AnchorV2Pt
+        {
+            unsigned long id;
+            Eigen::Vector3d X;
+        };
+        struct AnchorV2Sel
+        {
+            std::vector<long> cand, accepted; // per observation: index into pts, or -1
+            int nCand = 0;
+            double hFloor = 0;
+        };
+        inline AnchorV2Sel AnchorV2Select(const std::vector<AnchorV2Obs> &obs, std::vector<AnchorV2Pt> pts, double rayTol = 0.05, double floorTol = 0.1, int minCand = 3,
+                                          std::vector<AnchorV2Pt> *sortedOut = nullptr)
+        {
+            std::sort(pts.begin(), pts.end(), [](const AnchorV2Pt &a, const AnchorV2Pt &b) { return a.id < b.id; });
+            AnchorV2Sel S;
+            S.cand.assign(obs.size(), -1);
+            S.accepted.assign(obs.size(), -1);
+            std::vector<double> h;
+            for (size_t i = 0; i < obs.size(); ++i)
+            {
+                const Eigen::Vector3d d = obs[i].d.normalized();
+                double best = 0;
+                for (size_t j = 0; j < pts.size(); ++j)
+                {
+                    const Eigen::Vector3d v = pts[j].X - obs[i].C;
+                    const double along = v.dot(d);
+                    if (!(v(2) < 0) || !(along > 0))
+                        continue;
+                    const double perp = (v - along * d).norm();
+                    if (!(perp <= rayTol * v.norm()))
+                        continue;
+                    if (S.cand[i] < 0 || perp < best)
+                    {
+                        S.cand[i] = static_cast<long>(j);
+                        best = perp;
+                    }
+                }
+                if (S.cand[i] >= 0)
+                    h.push_back(pts[S.cand[i]].X(2));
+            }
+            S.nCand = static_cast<int>(h.size());
+            if (S.nCand >= minCand)
+            {
+                std::sort(h.begin(), h.end());
+                S.hFloor = h[(h.size() - 1) / 2];
+                for (size_t i = 0; i < obs.size(); ++i)
+                {
+                    if (S.cand[i] < 0)
+                        continue;
+                    const double hc = obs[i].C(2) - S.hFloor;
+                    if (hc > 0 && std::abs(pts[S.cand[i]].X(2) - S.hFloor) <= floorTol * hc)
+                        S.accepted[i] = S.cand[i];
+                }
+            }
+            if (sortedOut)
+                *sortedOut = pts;
+            return S;
+        }
+
+        // Depth transfer with the true orientation: optical depth of the intersection of the camera ray dc = ((u - cx)/fx, (v - cy)/fy, 1) with the horizontal plane (world z up)
+        // through X:  z = (up_c . Xc) / (up_c . dc),  up_c = Rcw e_z,  Xc = Rcw X + tcw.  > 0 only for a point below the camera and a ray pointing down.
+        inline double AnchorV2Depth(const Eigen::Matrix3d &Rcw, const Eigen::Vector3d &tcw, const Eigen::Vector3d &dc, const Eigen::Vector3d &X)
+        {
+            const Eigen::Vector3d up = Rcw.col(2);
+            return up.dot(Rcw * X + tcw) / up.dot(dc);
+        }
+
+        // Anchor v2 edge. Vertices: (0) g2o::VertexSBAPointXYZ, the accepted floor point, (1) camera pose of the observing keyframe.  e = log z - log z_m, z = AnchorV2Depth
+        // (the measured foot ray dc is a constant), _measurement = log z_m.  With a = up_c . Xc, b = up_c . dc:  de = da / a - db / b;
+        // de/dX = e_z^T / a (up_c^T Rcw = e_z^T);  de/dxi = (up_c^T M(X) + Xc^T U) / a - (dc^T U) / b,  M(Y) = dXc/dxi of a fixed world point Y (PoseTraits::dXc),
+        // U = d up_c / dxi = M(e_z) - M(0) (Xc is affine in the world point for both pose types).
+        template <class PoseV>
+        class EdgePedScaleAnchorV2 : public g2o::BaseBinaryEdge<1, double, g2o::VertexSBAPointXYZ, PoseV>
+        {
+        public:
+            EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+            Eigen::Vector3d dc = Eigen::Vector3d(0, 0, 1);
+            EdgePedScaleAnchorV2() {}
+            bool read(std::istream &) override { return false; }
+            bool write(std::ostream &) const override { return false; }
+            double Depth() const
+            {
+                Eigen::Matrix3d Rcw;
+                Eigen::Vector3d tcw;
+                PoseTraits<PoseV>::Get(static_cast<const PoseV *>(this->_vertices[1]), Rcw, tcw);
+                return AnchorV2Depth(Rcw, tcw, dc, static_cast<const g2o::VertexSBAPointXYZ *>(this->_vertices[0])->estimate());
+            }
+            void computeError() override
+            {
+                const double z = Depth();
+                this->_error(0) = std::log(z > 1e-6 ? z : 1e-6) - this->_measurement;
+            }
+            void linearizeOplus() override
+            {
+                Eigen::Matrix3d Rcw;
+                Eigen::Vector3d tcw;
+                const PoseV *C = static_cast<const PoseV *>(this->_vertices[1]);
+                PoseTraits<PoseV>::Get(C, Rcw, tcw);
+                const Eigen::Vector3d X = static_cast<const g2o::VertexSBAPointXYZ *>(this->_vertices[0])->estimate();
+                const Eigen::Vector3d up = Rcw.col(2), Xc = Rcw * X + tcw;
+                const double a = up.dot(Xc), b = up.dot(dc);
+                const Eigen::Matrix<double, 3, 6> M = PoseTraits<PoseV>::dXc(C, X);
+                const Eigen::Matrix<double, 3, 6> U = PoseTraits<PoseV>::dXc(C, Eigen::Vector3d::UnitZ()) - PoseTraits<PoseV>::dXc(C, Eigen::Vector3d::Zero());
+                this->_jacobianOplusXi = Eigen::RowVector3d(0, 0, 1) / a;
+                this->_jacobianOplusXj = (up.transpose() * M + Xc.transpose() * U) / a - (dc.transpose() * U) / b;
             }
         };
 

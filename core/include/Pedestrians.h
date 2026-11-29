@@ -128,6 +128,11 @@ namespace ORB_SLAM3
         // and the static map point next to the foot (PedestrianBA.cc, EdgePedScaleAnchor). ScaleAnchorSigma: optional, read only when on (default 0.20; the declared sigma sweep).
         bool scaleAnchor = false;
         double scaleAnchorSigma = 0.20;
+        // 29 Nov (anchor v2): Pedestrians.ScaleAnchorFloorV2 0 | 1 (optional, read only when ScaleAnchor is on; default 0 = the R16 floor point and level-camera row transfer).
+        // 1: the floor point is re-chosen in every call among this BA's map-point vertices (nearest the foot ray, below the camera, within 0.05 x range of the ray), a per-call floor
+        // consistency test (|h - median h| <= 0.1 x camera height above it; < 3 candidates: no anchor edge in the call) and the exact ray / horizontal-plane depth transfer
+        // (PedestrianFactors.h: AnchorV2Select, EdgePedScaleAnchorV2).
+        bool scaleAnchorFloorV2 = false;
         double huberScale = 0;       // multiplies every Huber threshold of the pedestrian measurement factors (1 = the chi2-95 % values of Optimizer.cc:1994-1995)
         std::string dir;             // per-frame input directory (read by the runner, not by the library)
 

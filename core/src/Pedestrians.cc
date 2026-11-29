@@ -59,6 +59,10 @@ namespace ORB_SLAM3
                 if (!(p.scaleAnchorSigma > 0))
                     throw std::runtime_error("[Pedestrians] Pedestrians.ScaleAnchorSigma must be > 0");
                 std::cout << "[Pedestrians] scale anchor ON: sigma " << p.scaleAnchorSigma << " (log depth), Huber at 1.345 sigma" << std::endl;
+                const cv::FileNode fv = fs["Pedestrians.ScaleAnchorFloorV2"];
+                p.scaleAnchorFloorV2 = !fv.empty() && static_cast<int>(fv) != 0;
+                if (p.scaleAnchorFloorV2)
+                    std::cout << "[Pedestrians] scale anchor floor v2 ON: per-call vertex floor point (ray tol 0.05, floor tol 0.1, >= 3 candidates), exact ray-plane depth" << std::endl;
             }
         }
         p.rootPxSigma = Req(fs, "Pedestrians.RootPxSigma");

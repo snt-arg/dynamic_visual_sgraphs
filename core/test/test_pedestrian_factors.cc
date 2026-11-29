@@ -148,7 +148,7 @@ static Eigen::MatrixXd Analytic(g2o::OptimizableGraph::Edge *e, int vi)
         TryMulti<EdgePedTie2>(e, vi, J) || TryMulti<EdgePedFloorContact<SE3>>(e, vi, J) || TryMulti<EdgePedFloorContact<VertexPose>>(e, vi, J) ||
         TryMulti<EdgePedFloorPx<SE3>>(e, vi, J) || TryMulti<EdgePedFloorPx<VertexPose>>(e, vi, J) ||
         TryMulti<EdgePedLevelPx<SE3>>(e, vi, J) || TryMulti<EdgePedLevelPx<VertexPose>>(e, vi, J) ||
-        TryBinary<EdgePedPointOnLevel>(e, vi, J) || TryBinary<EdgePedScaleAnchor<SE3>>(e, vi, J) || TryBinary<EdgePedScaleAnchor<VertexPose>>(e, vi, J) || TryBinary<EdgePedPlatformHeight<SE3>>(e, vi, J) || TryBinary<EdgePedPlatformHeight<VertexPose>>(e, vi, J))
+        TryBinary<EdgePedPointOnLevel>(e, vi, J) || TryBinary<EdgePedScaleAnchor<SE3>>(e, vi, J) || TryBinary<EdgePedScaleAnchor<VertexPose>>(e, vi, J) || TryBinary<EdgePedScaleAnchorV2<SE3>>(e, vi, J) || TryBinary<EdgePedScaleAnchorV2<VertexPose>>(e, vi, J) || TryBinary<EdgePedPlatformHeight<SE3>>(e, vi, J) || TryBinary<EdgePedPlatformHeight<VertexPose>>(e, vi, J))
         return J;
     throw std::runtime_error("unhandled edge type in Analytic()");
 }
@@ -816,6 +816,125 @@ static void LevelTests(const char *tag)
     delete pose;
 }
 
+// 29 Nov anchor v2 gates: selection (AnchorV2Select) and the exact ray / horizontal-plane depth transfer (AnchorV2Depth, EdgePedScaleAnchorV2)
+template <class PoseV>
+static void AnchorV2Tests(const char *tag)
+{
+    const std::string T = std::string(" [") + tag + "]";
+    // camera looking along world +y, pitched down 10 deg; camera frame x right, y down, z forward; world z up
+    const double th = 10.0 * M_PI / 180.0, fx = 415.7, fy = 415.7, cx = 360.0, cy = 240.0;
+    Eigen::Matrix3d Rwc_level;
+    Rwc_level.col(0) = Eigen::Vector3d(1, 0, 0);
+    Rwc_level.col(1) = Eigen::Vector3d(0, 0, -1);
+    Rwc_level.col(2) = Eigen::Vector3d(0, 1, 0);
+    Eigen::Matrix3d Rx;
+    Rx << 1, 0, 0, 0, std::cos(th), std::sin(th), 0, -std::sin(th), std::cos(th);
+    const Eigen::Matrix3d Rwc = Rwc_level * Rx;
+    const Eigen::Vector3d Cw(0.3, -0.2, 1.6); // floor z = 0
+    const Eigen::Matrix3d Rcw = Rwc.transpose();
+    const Eigen::Vector3d tcw = -Rcw * Cw;
+    CHECK(Rwc.col(2)(2) < 0 && std::abs(std::asin(-Rwc.col(2)(2)) - th) < 1e-12, "anchor v2: synthetic camera pitched 10 deg down" + T);
+    auto proj = [&](const Eigen::Vector3d &X, double &u, double &v) {
+        const Eigen::Vector3d Xc = Rcw * X + tcw;
+        u = fx * Xc(0) / Xc(2) + cx;
+        v = fy * Xc(1) / Xc(2) + cy;
+        return Xc(2);
+    };
+    // (1) exact transfer on the pitched camera; the old level-camera row transfer's error is printed
+    {
+        const Eigen::Vector3d F(0.7, 6.0, 0.0), Pf(0.95, 6.6, 0.0); // the foot and a floor point next to it, both on z = 0
+        double uf, vf, up, vp;
+        const double zF = proj(F, uf, vf), zP = proj(Pf, up, vp);
+        const Eigen::Vector3d dc((uf - cx) / fx, (vf - cy) / fy, 1.0);
+        const double zNew = AnchorV2Depth(Rcw, tcw, dc, Pf), zOld = zP * (vp - cy) / (vf - cy);
+        CHECK(std::abs(zNew - zF) < 1e-9 * zF, "anchor v2: transfer exact on a 10 deg pitched camera" + T);
+        std::cout << "info: anchor v2" << T << ": foot depth " << zF << " m; v2 transfer " << zNew << " (error " << (zNew / zF - 1) * 100 << " %); old row transfer " << zOld
+                  << " (error " << (zOld / zF - 1) * 100 << " %)" << std::endl;
+        PoseV *pose = MakePose<PoseV>(Rcw, tcw);
+        g2o::VertexSBAPointXYZ pt;
+        pt.setEstimate(Pf);
+        EdgePedScaleAnchorV2<PoseV> e;
+        e.dc = dc;
+        e.setVertex(0, &pt);
+        e.setVertex(1, pose);
+        e.setMeasurement(std::log(zF));
+        e.computeError();
+        CHECK(std::abs(e.error()(0)) < 1e-9, "anchor v2 edge: zero at the true foot depth" + T);
+        e.setMeasurement(std::log(zF) + 0.2);
+        CheckEdge(&e, "anchor v2 edge (pitched camera)" + T);
+        // a map shrunk by s about the camera gives e = log s
+        PoseV *pose2 = MakePose<PoseV>(Rcw, tcw * 0.87);
+        g2o::VertexSBAPointXYZ pt2;
+        pt2.setEstimate(Pf * 0.87);
+        EdgePedScaleAnchorV2<PoseV> e2;
+        e2.dc = dc;
+        e2.setVertex(0, &pt2);
+        e2.setVertex(1, pose2);
+        e2.setMeasurement(std::log(zF));
+        e2.computeError();
+        CHECK(std::abs(e2.error()(0) - std::log(0.87)) < 1e-9, "anchor v2 edge: a map too small by s gives e = log s" + T);
+        // random pose: Jacobians
+        const Eigen::Matrix3d R = RandRot();
+        PoseV *pr = MakePose<PoseV>(R, V3(0.5));
+        g2o::VertexSBAPointXYZ pp;
+        pp.setEstimate(R.transpose() * (Eigen::Vector3d(0.4, 0.9, 6.0) - V3(0.5)));
+        EdgePedScaleAnchorV2<PoseV> e3;
+        e3.dc = Eigen::Vector3d(0.05, 0.2, 1.0);
+        e3.setVertex(0, &pp);
+        e3.setVertex(1, pr);
+        e3.setMeasurement(1.7);
+        CheckEdge(&e3, "anchor v2 edge (random pose)" + T);
+    }
+    if (std::string(tag) != "SE3")
+        return;
+    // selection: one call, camera at height 1.6 over the floor z = 0; observation rays to feet on the floor
+    auto ray = [&](const Eigen::Vector3d &F) { return ped::AnchorV2Obs{Cw, (F - Cw).normalized()}; };
+    const std::vector<Eigen::Vector3d> feet = {{-0.8, 5.0, 0}, {0.4, 7.0, 0}, {1.5, 9.0, 0}, {0.2, 4.0, 0}};
+    {
+        // (2) a candidate 0.8 m above the floor is rejected: for observation 3 the point nearest its ray sits on the ray 0.8 m above the floor
+        std::vector<ped::AnchorV2Obs> ob;
+        for (const auto &F : feet)
+            ob.push_back(ray(F));
+        std::vector<ped::AnchorV2Pt> pts = {{10, feet[0] + Eigen::Vector3d(0.05, 0.1, 0)}, {11, feet[1] + Eigen::Vector3d(-0.1, 0.1, 0)}, {12, feet[2] + Eigen::Vector3d(0.1, -0.2, 0)}};
+        const double tUp = (0.8 - Cw(2)) / (feet[3] - Cw).normalized()(2);
+        pts.push_back({13, Cw + tUp * (feet[3] - Cw).normalized()}); // on the ray, z = 0.8
+        pts.push_back({14, feet[3] + Eigen::Vector3d(0.12, 0.15, 0)}); // floor, near the foot but farther from the ray
+        pts.push_back({15, Cw + Eigen::Vector3d(0, 3, 0.5)});          // above the camera: never a candidate
+        std::vector<ped::AnchorV2Pt> sp;
+        const ped::AnchorV2Sel S = ped::AnchorV2Select(ob, pts, 0.05, 0.1, 3, &sp);
+        CHECK(S.nCand == 4 && std::abs(S.hFloor) < 1e-12, "anchor v2 select: 4 candidates, floor median 0" + T);
+        CHECK(S.cand[3] >= 0 && sp[S.cand[3]].id == 13 && S.accepted[3] < 0, "anchor v2 select: candidate 0.8 m above the floor rejected" + T);
+        CHECK(S.accepted[0] >= 0 && S.accepted[1] >= 0 && S.accepted[2] >= 0 && sp[S.accepted[0]].id == 10 && sp[S.accepted[1]].id == 11 && sp[S.accepted[2]].id == 12,
+              "anchor v2 select: floor candidates accepted" + T);
+    }
+    {
+        // (3) an observation whose old floor point (the keyframe's own map point id 99, the R16 median choice) is not a vertex of this BA gets a current vertex: the vertex list
+        // given to the selection (= this BA's vertices) does not contain 99, and the floor vertex 21 next to the foot qualifies
+        std::vector<ped::AnchorV2Obs> ob = {ray(feet[0]), ray(feet[1]), ray(feet[2])};
+        std::vector<ped::AnchorV2Pt> pts = {{20, feet[0] + Eigen::Vector3d(0.1, 0, 0)}, {21, feet[1] + Eigen::Vector3d(0, 0.2, 0)}, {22, feet[2] + Eigen::Vector3d(-0.1, 0.1, 0)}};
+        std::vector<ped::AnchorV2Pt> sp;
+        const ped::AnchorV2Sel S = ped::AnchorV2Select(ob, pts, 0.05, 0.1, 3, &sp);
+        bool no99 = true;
+        for (const auto &q : sp)
+            no99 = no99 && q.id != 99;
+        CHECK(no99 && S.accepted[1] >= 0 && sp[S.accepted[1]].id == 21, "anchor v2 select: old floor point not a vertex -> a current vertex is chosen" + T);
+    }
+    {
+        // (4) fewer than 3 candidates: no edge; also when a third observation has no point near its ray
+        std::vector<ped::AnchorV2Obs> ob = {ray(feet[0]), ray(feet[1])};
+        std::vector<ped::AnchorV2Pt> pts = {{30, feet[0]}, {31, feet[1]}};
+        const ped::AnchorV2Sel S = ped::AnchorV2Select(ob, pts);
+        CHECK(S.nCand == 2 && S.accepted[0] < 0 && S.accepted[1] < 0, "anchor v2 select: 2 candidates -> no edge" + T);
+        ob.push_back(ray(feet[2]));
+        pts.push_back({32, feet[2] + Eigen::Vector3d(2.0, 0, 0)}); // 2 m from the ray at ~9 m range: outside 0.05 x range
+        const ped::AnchorV2Sel S2 = ped::AnchorV2Select(ob, pts);
+        CHECK(S2.nCand == 2 && S2.cand[2] < 0 && S2.accepted[0] < 0 && S2.accepted[1] < 0, "anchor v2 select: 3 observations, 2 candidates -> no edge" + T);
+        pts.push_back({33, feet[2] + Eigen::Vector3d(0.1, 0.1, 0)});
+        const ped::AnchorV2Sel S3 = ped::AnchorV2Select(ob, pts);
+        CHECK(S3.nCand == 3 && S3.accepted[0] >= 0 && S3.accepted[1] >= 0 && S3.accepted[2] >= 0, "anchor v2 select: 3 candidates -> edges" + T);
+    }
+}
+
 int main()
 {
     LevelTests<g2o::VertexSE3Expmap>("SE3");
@@ -1017,6 +1136,9 @@ int main()
         PedestrianParams::Get() = PedestrianParams();
     }
 
+    // 29 Nov anchor v2 gates (last, so the random draws of the earlier tests are unchanged)
+    AnchorV2Tests<g2o::VertexSE3Expmap>("SE3");
+    AnchorV2Tests<VertexPose>("VertexPose");
     std::cout << (failures ? "FAILED" : "ALL PASSED") << " (" << failures << " failures)" << std::endl;
     return failures ? 1 : 0;
 }
