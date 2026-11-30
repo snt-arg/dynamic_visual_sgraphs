@@ -63,6 +63,15 @@ namespace ORB_SLAM3
                 p.scaleAnchorFloorV2 = !fv.empty() && static_cast<int>(fv) != 0;
                 if (p.scaleAnchorFloorV2)
                     std::cout << "[Pedestrians] scale anchor floor v2 ON: per-call vertex floor point (ray tol 0.05, floor tol 0.1, >= 3 candidates), exact ray-plane depth" << std::endl;
+                const cv::FileNode fg = fs["Pedestrians.ScaleAnchorGate"];
+                if (!fg.empty())
+                    p.scaleAnchorGate = static_cast<double>(fg);
+                if (!(p.scaleAnchorGate >= 0))
+                    throw std::runtime_error("[Pedestrians] Pedestrians.ScaleAnchorGate must be >= 0");
+                if (p.scaleAnchorGate > 0 && !p.scaleAnchorFloorV2)
+                    throw std::runtime_error("[Pedestrians] Pedestrians.ScaleAnchorGate > 0 requires Pedestrians.ScaleAnchorFloorV2: 1");
+                if (p.scaleAnchorGate > 0)
+                    std::cout << "[Pedestrians] scale anchor residual gate ON: no edge when |log z_map - log z_metric| > " << p.scaleAnchorGate << " before the solve" << std::endl;
             }
         }
         p.rootPxSigma = Req(fs, "Pedestrians.RootPxSigma");

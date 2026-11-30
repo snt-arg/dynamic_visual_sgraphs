@@ -884,6 +884,15 @@ static void AnchorV2Tests(const char *tag)
         e3.setVertex(1, pr);
         e3.setMeasurement(1.7);
         CheckEdge(&e3, "anchor v2 edge (random pose)" + T);
+        // 30 Nov v2.1 residual gate on the pitched camera: |e| 0.6 -> no edge, 0.4 -> edge (gate 0.5); gate 0 -> always an edge (= v2)
+        for (const double de : {0.6, -0.6, 0.4, -0.4, 3.0})
+        {
+            e.setMeasurement(std::log(zF) - de);
+            e.computeError();
+            CHECK(std::abs(e.error()(0) - de) < 1e-9, "anchor v2.1 gate: e = log z_map - log z_metric" + T);
+            CHECK(ped::AnchorGatePass(e.error()(0), 0.5) == (std::abs(de) < 0.5), std::string("anchor v2.1 gate 0.5: |e| ") + std::to_string(std::abs(de)) + (std::abs(de) < 0.5 ? " -> edge" : " -> no edge") + T);
+            CHECK(ped::AnchorGatePass(e.error()(0), 0.0), std::string("anchor v2.1 gate 0 (off): |e| ") + std::to_string(std::abs(de)) + " -> edge, as v2" + T);
+        }
     }
     if (std::string(tag) != "SE3")
         return;

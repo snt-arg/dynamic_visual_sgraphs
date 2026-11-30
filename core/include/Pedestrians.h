@@ -133,6 +133,10 @@ namespace ORB_SLAM3
         // consistency test (|h - median h| <= 0.1 x camera height above it; < 3 candidates: no anchor edge in the call) and the exact ray / horizontal-plane depth transfer
         // (PedestrianFactors.h: AnchorV2Select, EdgePedScaleAnchorV2).
         bool scaleAnchorFloorV2 = false;
+        // 30 Nov (anchor v2.1): Pedestrians.ScaleAnchorGate g (optional, read only when ScaleAnchor is on; default 0 = off = v2 exactly; > 0 requires ScaleAnchorFloorV2 1).
+        // g > 0: an accepted observation whose residual |e| = |log z_map - log z_metric| from the current estimates before the solve exceeds g adds no edge in that call
+        // (counted in n_no_vertex and n_gated of the anchor log, written to the per-edge log with kind <kind>_gated; PedestrianFactors.h AnchorGatePass).
+        double scaleAnchorGate = 0;
         double huberScale = 0;       // multiplies every Huber threshold of the pedestrian measurement factors (1 = the chi2-95 % values of Optimizer.cc:1994-1995)
         std::string dir;             // per-frame input directory (read by the runner, not by the library)
 

@@ -776,6 +776,9 @@ namespace ORB_SLAM3
             return up.dot(Rcw * X + tcw) / up.dot(dc);
         }
 
+        // 30 Nov anchor v2.1 residual gate (Pedestrians.ScaleAnchorGate): true = the edge is added. gate <= 0 is off (always true).
+        inline bool AnchorGatePass(double e, double gate) { return !(gate > 0) || std::abs(e) <= gate; }
+
         // Anchor v2 edge. Vertices: (0) g2o::VertexSBAPointXYZ, the accepted floor point, (1) camera pose of the observing keyframe.  e = log z - log z_m, z = AnchorV2Depth
         // (the measured foot ray dc is a constant), _measurement = log z_m.  With a = up_c . Xc, b = up_c . dc:  de = da / a - db / b;
         // de/dX = e_z^T / a (up_c^T Rcw = e_z^T);  de/dxi = (up_c^T M + Xc^T U) / a - (dc^T U) / b,  M = dXc/dxi of the point (PoseTraits::dXc, argument = its camera-frame

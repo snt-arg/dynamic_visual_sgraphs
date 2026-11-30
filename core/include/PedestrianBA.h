@@ -76,6 +76,8 @@ namespace ORB_SLAM3
             double pc[3] = {0, 0, 0}, pw[3] = {0, 0, 0}, cw[3] = {0, 0, 0}; // map point in the camera / world frame, camera centre in the world frame (before the solve)
         };
         std::vector<AnchorEdgeRec> anchorRecs;
+        std::vector<AnchorEdgeRec> anchorGatedRecs;            // 30 Nov v2.1: observations rejected by Pedestrians.ScaleAnchorGate (per-edge log only)
+        int nAnchorGated = 0;                                  // 30 Nov v2.1: of nAnchorNoVertex, rejected by the residual gate
         int nAnchorObs = 0, nAnchorNoVertex = 0;               // qualifying observations (T4 rule) in the window; of them, without an edge because the chosen point has no vertex in this BA
         bool anchorLogged = false;                             // a log row is pending for this call (P9_ANCHOR_LOG set)
         double anchorT0 = 0, anchorPre[4] = {0, 0, 0, 0};      // steady-clock time at Add; median, q25, q75 of e and share with |e| > 1.345 sigma before the solve
