@@ -137,6 +137,9 @@ namespace ORB_SLAM3
         // g > 0: an accepted observation whose residual |e| = |log z_map - log z_metric| from the current estimates before the solve exceeds g adds no edge in that call
         // (counted in n_no_vertex and n_gated of the anchor log, written to the per-edge log with kind <kind>_gated; PedestrianFactors.h AnchorGatePass).
         double scaleAnchorGate = 0;
+        // 30 Nov 13:00 (scale-observer feasibility): Pedestrians.ScaleAnchorLogOnly 0 | 1 (optional, default 0). 1 requires ScaleAnchor 0: the v2.1 anchor path runs in every BA
+        // call (floor selection, z_map, e, gate decision; gate = ScaleAnchorGate, 0.5 when absent) and is logged to the per-edge log, but no edge is added.
+        bool scaleAnchorLogOnly = false;
         double huberScale = 0;       // multiplies every Huber threshold of the pedestrian measurement factors (1 = the chi2-95 % values of Optimizer.cc:1994-1995)
         std::string dir;             // per-frame input directory (read by the runner, not by the library)
 

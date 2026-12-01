@@ -74,6 +74,22 @@ namespace ORB_SLAM3
                     std::cout << "[Pedestrians] scale anchor residual gate ON: no edge when |log z_map - log z_metric| > " << p.scaleAnchorGate << " before the solve" << std::endl;
             }
         }
+        {
+            // 30 Nov 13:00: log-only anchor (no edge), see Pedestrians.h
+            const cv::FileNode lo = fs["Pedestrians.ScaleAnchorLogOnly"];
+            p.scaleAnchorLogOnly = !lo.empty() && static_cast<int>(lo) != 0;
+            if (p.scaleAnchorLogOnly)
+            {
+                if (p.scaleAnchor)
+                    throw std::runtime_error("[Pedestrians] Pedestrians.ScaleAnchorLogOnly 1 requires Pedestrians.ScaleAnchor 0");
+                const cv::FileNode fg = fs["Pedestrians.ScaleAnchorGate"];
+                p.scaleAnchorGate = fg.empty() ? 0.5 : static_cast<double>(fg);
+                if (!(p.scaleAnchorGate > 0))
+                    throw std::runtime_error("[Pedestrians] Pedestrians.ScaleAnchorLogOnly 1 requires Pedestrians.ScaleAnchorGate > 0");
+                p.scaleAnchorFloorV2 = true;
+                std::cout << "[Pedestrians] scale anchor LOG ONLY: v2.1 selection and gate " << p.scaleAnchorGate << " logged, no edge" << std::endl;
+            }
+        }
         p.rootPxSigma = Req(fs, "Pedestrians.RootPxSigma");
         p.logDepthSigma = Req(fs, "Pedestrians.LogDepthSigma");
         p.skelOverStature = Req(fs, "Pedestrians.SkeletonOverStature");

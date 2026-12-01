@@ -73,6 +73,7 @@ namespace ORB_SLAM3
             int track = -1, nSel = 0;
             double stamp = 0, zMetric = 0, zMapPre = 0, ratio = 0, e0 = 0;
             double footU = 0, footV = 0, footScore = 0, lpx = 0, maskH = 0, rootU = 0, rootV = 0;
+            bool pass = false; // 30 Nov 13:00 log-only: |e| <= gate (A2.1 would add the edge)
             double pc[3] = {0, 0, 0}, pw[3] = {0, 0, 0}, cw[3] = {0, 0, 0}; // map point in the camera / world frame, camera centre in the world frame (before the solve)
         };
         std::vector<AnchorEdgeRec> anchorRecs;

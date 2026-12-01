@@ -420,7 +420,7 @@ namespace ORB_SLAM3
             // must not meet one of this helper's own vertices.
             if (AL().path)
                 G.anchorT0 = NowS();
-            if (metric && P.scaleAnchor)
+            if (metric && (P.scaleAnchor || P.scaleAnchorLogOnly))
             {
                 const double sig = P.scaleAnchorSigma;
                 std::vector<double> e0;
@@ -589,14 +589,17 @@ namespace ORB_SLAM3
                         ea->setInformation(Eigen::Matrix<double, 1, 1>::Identity() / (sig * sig));
                         if (P.scaleAnchorGate > 0)
                         {
-                            // 30 Nov v2.1 residual gate: e from the current estimates before the solve
+                            // 30 Nov v2.1 residual gate: e from the current estimates before the solve; log-only (30 Nov 13:00): every observation leaves here without an edge
                             ea->computeError();
                             const double eg = ea->error()(0);
-                            if (!ped::AnchorGatePass(eg, P.scaleAnchorGate))
+                            const bool pass = ped::AnchorGatePass(eg, P.scaleAnchorGate);
+                            if (!pass || P.scaleAnchorLogOnly)
                             {
                                 ++G.nAnchorNoVertex;
-                                ++G.nAnchorGated;
-                                gdump::NoteAnchorGated(static_cast<uint32_t>(q.g->kf->mnId), static_cast<uint32_t>(spts[j].id), o.trackId, eg);
+                                if (!pass)
+                                    ++G.nAnchorGated;
+                                if (!pass)
+                                    gdump::NoteAnchorGated(static_cast<uint32_t>(q.g->kf->mnId), static_cast<uint32_t>(spts[j].id), o.trackId, eg);
                                 if (AEL().path)
                                 {
                                     PedGraph::AnchorEdgeRec r;
@@ -609,6 +612,7 @@ namespace ORB_SLAM3
                                         r.pc[a] = Xc(a); r.pw[a] = X(a); r.cw[a] = Cw(a);
                                     }
                                     r.e0 = eg;
+                                    r.pass = pass;
                                     G.anchorGatedRecs.push_back(r);
                                 }
                                 delete ea;
@@ -1544,10 +1548,10 @@ namespace ORB_SLAM3
                                      AL().n, kind, stamp, r.kf, r.stamp, r.track, r.mp, r.nSel, r.zMetric, r.zMapPre, r.zMetric * std::exp(e1[i]), r.ratio, r.e0, e1[i], r.footU, r.footV,
                                      r.footScore, r.lpx, r.maskH, r.rootU, r.rootV, r.pc[0], r.pc[1], r.pc[2], r.pw[0], r.pw[1], r.pw[2], r.cw[0], r.cw[1], r.cw[2]);
                     }
-                    const std::string kg = std::string(kind) + "_gated";
+                    const std::string kg = std::string(kind) + "_gated", kl = std::string(kind) + "_logonly";
                     for (const PedGraph::AnchorEdgeRec &r : g.anchorGatedRecs)
                         std::fprintf(EL.f, "%ld,%s,%.6f,%lu,%.6f,%d,%lu,%d,%.5f,%.5f,%.5f,%.5f,%.6f,%.6f,%.2f,%.2f,%.3f,%.3f,%.1f,%.2f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
-                                     AL().n, kg.c_str(), stamp, r.kf, r.stamp, r.track, r.mp, r.nSel, r.zMetric, r.zMapPre, r.zMapPre, r.ratio, r.e0, r.e0, r.footU, r.footV,
+                                     AL().n, r.pass ? kl.c_str() : kg.c_str(), stamp, r.kf, r.stamp, r.track, r.mp, r.nSel, r.zMetric, r.zMapPre, r.zMapPre, r.ratio, r.e0, r.e0, r.footU, r.footV,
                                      r.footScore, r.lpx, r.maskH, r.rootU, r.rootV, r.pc[0], r.pc[1], r.pc[2], r.pw[0], r.pw[1], r.pw[2], r.cw[0], r.cw[1], r.cw[2]);
                     std::fflush(EL.f);
                 }
