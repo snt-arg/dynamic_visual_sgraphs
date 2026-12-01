@@ -1188,19 +1188,25 @@ static void VelPriorHistoryTests()
     int nP = 0, nAll = 0;
     const std::vector<double> vx = WalkTrack(20, speed, dt, [&](int i) { return VelPriorNeeded(i > 0, dt); }, nP);
     double worst = 0, mean = 0;
-    for (double x : vx)
+    for (size_t i = 0; i < vx.size(); ++i)
     {
-        worst = std::max(worst, std::abs(x - speed));
-        mean += x / vx.size();
+        if (i > 0) // Marco 1 Dec: every state except the one carrying the prior
+            worst = std::max(worst, std::abs(vx[i] - speed));
+        mean += vx[i] / vx.size();
     }
     CHECK(nP == 1, "velocity prior 13:45: a 20-state track sampled every 0.2 s gets the prior on its first state only");
     std::ostringstream ss;
-    ss << "velocity prior 13:45: 20-state track at 1.3 m/s estimated within 0.05 m/s of its speed (worst state |dv| " << worst << ")";
+    ss << "velocity prior 13:45: 20-state track at 1.3 m/s, every state but the prior-carrying first within 0.05 m/s of its speed (worst |dv| " << worst << "; state 0 " << vx[0] << ")";
     CHECK(worst <= 0.05, ss.str());
     const std::vector<double> vxAll = WalkTrack(20, speed, dt, [](int) { return true; }, nAll);
-    double meanAll = 0;
-    for (double x : vxAll)
-        meanAll += x / vxAll.size();
+    double meanAll = 0, worstAll = 0;
+    for (size_t i = 0; i < vxAll.size(); ++i)
+    {
+        meanAll += vxAll[i] / vxAll.size();
+        if (i > 0)
+            worstAll = std::max(worstAll, std::abs(vxAll[i] - speed));
+    }
+    CHECK(worstAll > 0.05, "velocity prior 13:45: the replaced behaviour (prior on every state) fails the same check (it biases the track toward 0)");
     std::cout << "info: velocity prior 13:45: 20-state track at 1.3 m/s, mean estimated speed " << mean << " (prior on the first state only) vs " << meanAll
               << " (prior on every state, the replaced behaviour)" << std::endl;
     int n1 = 0;
