@@ -24,6 +24,7 @@
 #include "Converter.h"
 #include "Optimizer.h"
 #include "PedestrianBA.h"
+#include "GraphDump.h"
 #include "OptimizableTypes.h"
 
 #include <mutex>
@@ -4348,8 +4349,12 @@ namespace ORB_SLAM3
         optimizer.initializeOptimization();
         optimizer.computeActiveErrors();
         float err = optimizer.activeRobustChi2();
+        if (gdump::On()) // 30 Nov 21:30: graph dump before the solve (logging only)
+            gdump::Pre(optimizer, pKF, vpOptimizableKFs, lpOptVisKFs, lFixedKeyFrames, localMapPointList, iniMPid + 1, maxKFid, &pedGraph, err);
         optimizer.optimize(opt_it); // Originally to 2
         float err_end = optimizer.activeRobustChi2();
+        if (gdump::On()) // after the solve, before the outlier checks; `failed` = the convergence test below
+            gdump::Post((2 * err < err_end || isnan(err) || isnan(err_end)) && !bLarge, err_end);
         if (pbStopFlag)
             optimizer.setForceStopFlag(pbStopFlag);
 

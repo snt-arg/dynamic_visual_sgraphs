@@ -21,6 +21,7 @@
  */
 
 #include "System.h"
+#include "GraphDump.h"
 #include "Converter.h"
 #include "Deterministic.h"
 #include "InitEvents.h"
@@ -115,6 +116,9 @@ namespace ORB_SLAM3
 
         // [P9-H A8] Debug.InitMinTime (init-trap V2); Debug.InitEventsFile / Debug.DisableNEMReset are read but unused in this build
         InitEvents::Configure(fsSettings);
+
+        // 30 Nov 21:30: Debug.GraphDump (logging only; GraphDump.h)
+        gdump::Configure(fsSettings);
 
         // [P9-C] pedestrian factors: mono-inertial only, every Pedestrians.* key required when enabled
         if (PedestrianParams::Configure(fsSettings) && mSensor != IMU_MONOCULAR)

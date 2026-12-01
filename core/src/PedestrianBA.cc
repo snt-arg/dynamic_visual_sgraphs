@@ -1,4 +1,5 @@
 #include "PedestrianBA.h"
+#include "GraphDump.h"
 #include "PedestrianLevels.h"
 #include "PedestrianFloorGate.h"
 #include "PedestrianGate.h"
@@ -560,6 +561,10 @@ namespace ORB_SLAM3
                     }
                     std::vector<ped::AnchorV2Pt> spts;
                     const ped::AnchorV2Sel S = ped::AnchorV2Select(ao, pts, 0.05, 0.1, 3, &spts);
+                    if (gdump::On()) // 30 Nov 21:30 graph dump: this call's floor candidates (per observation, before the floor test)
+                        for (size_t i = 0; i < S.cand.size(); ++i)
+                            if (S.cand[i] >= 0)
+                                gdump::NoteAnchorCandidate(spts[S.cand[i]].id);
                     for (size_t i = 0; i < vo.size(); ++i)
                     {
                         const long j = S.accepted[i];
@@ -591,6 +596,7 @@ namespace ORB_SLAM3
                             {
                                 ++G.nAnchorNoVertex;
                                 ++G.nAnchorGated;
+                                gdump::NoteAnchorGated(static_cast<uint32_t>(q.g->kf->mnId), static_cast<uint32_t>(spts[j].id), o.trackId, eg);
                                 if (AEL().path)
                                 {
                                     PedGraph::AnchorEdgeRec r;
