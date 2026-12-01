@@ -74,10 +74,13 @@ namespace ORB_SLAM3
             double stamp = 0, zMetric = 0, zMapPre = 0, ratio = 0, e0 = 0;
             double footU = 0, footV = 0, footScore = 0, lpx = 0, maskH = 0, rootU = 0, rootV = 0;
             bool pass = false; // 30 Nov 13:00 log-only: |e| <= gate (A2.1 would add the edge)
+            bool kfFixed = false, fixedKf = false; // 1 Dec: PedGraphKF::fixed of the keyframe; fixedKf = a v2.2 observation on a fixed keyframe (no edge)
             double pc[3] = {0, 0, 0}, pw[3] = {0, 0, 0}, cw[3] = {0, 0, 0}; // map point in the camera / world frame, camera centre in the world frame (before the solve)
         };
         std::vector<AnchorEdgeRec> anchorRecs;
         std::vector<AnchorEdgeRec> anchorGatedRecs;            // 30 Nov v2.1: observations rejected by Pedestrians.ScaleAnchorGate (per-edge log only)
+        int nAnchorAccFree = 0, nAnchorAccFixed = 0;               // 1 Dec v2.2: accepted observations on free / on fixed keyframes (edges only on free ones)
+        std::vector<g2o::OptimizableGraph::Edge *> velPriors;      // 1 Dec: velocity-prior edges (kept apart from byType, as the anchors)
         int nAnchorGated = 0;                                  // 30 Nov v2.1: of nAnchorNoVertex, rejected by the residual gate
         int nAnchorObs = 0, nAnchorNoVertex = 0;               // qualifying observations (T4 rule) in the window; of them, without an edge because the chosen point has no vertex in this BA
         bool anchorLogged = false;                             // a log row is pending for this call (P9_ANCHOR_LOG set)

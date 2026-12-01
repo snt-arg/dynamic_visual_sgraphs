@@ -768,6 +768,58 @@ namespace ORB_SLAM3
             return S;
         }
 
+        // 1 Dec anchor v2.2 selection: as AnchorV2Select, but a candidate of observation i must lie within perpMax (m) of the foot ray and its along-ray distance within
+        // +-relTol x along0[i] (the expected distance of the foot along the ray); the nearest to the ray is taken; then the same floor test.
+        inline AnchorV2Sel AnchorV22Select(const std::vector<AnchorV2Obs> &obs, const std::vector<double> &along0, std::vector<AnchorV2Pt> pts, double perpMax = 0.5,
+                                           double relTol = 0.3, double floorTol = 0.1, int minCand = 3, std::vector<AnchorV2Pt> *sortedOut = nullptr)
+        {
+            std::sort(pts.begin(), pts.end(), [](const AnchorV2Pt &a, const AnchorV2Pt &b) { return a.id < b.id; });
+            AnchorV2Sel S;
+            S.cand.assign(obs.size(), -1);
+            S.accepted.assign(obs.size(), -1);
+            std::vector<double> h;
+            for (size_t i = 0; i < obs.size(); ++i)
+            {
+                const Eigen::Vector3d d = obs[i].d.normalized();
+                const double a0 = i < along0.size() ? along0[i] : 0.0;
+                double best = 0;
+                for (size_t j = 0; j < pts.size(); ++j)
+                {
+                    const Eigen::Vector3d v = pts[j].X - obs[i].C;
+                    const double along = v.dot(d);
+                    if (!(v(2) < 0) || !(along > 0) || !(a0 > 0) || !(std::abs(along - a0) <= relTol * a0))
+                        continue;
+                    const double perp = (v - along * d).norm();
+                    if (!(perp <= perpMax))
+                        continue;
+                    if (S.cand[i] < 0 || perp < best)
+                    {
+                        S.cand[i] = static_cast<long>(j);
+                        best = perp;
+                    }
+                }
+                if (S.cand[i] >= 0)
+                    h.push_back(pts[S.cand[i]].X(2));
+            }
+            S.nCand = static_cast<int>(h.size());
+            if (S.nCand >= minCand)
+            {
+                std::sort(h.begin(), h.end());
+                S.hFloor = h[(h.size() - 1) / 2];
+                for (size_t i = 0; i < obs.size(); ++i)
+                {
+                    if (S.cand[i] < 0)
+                        continue;
+                    const double hc = obs[i].C(2) - S.hFloor;
+                    if (hc > 0 && std::abs(pts[S.cand[i]].X(2) - S.hFloor) <= floorTol * hc)
+                        S.accepted[i] = S.cand[i];
+                }
+            }
+            if (sortedOut)
+                *sortedOut = pts;
+            return S;
+        }
+
         // Depth transfer with the true orientation: optical depth of the intersection of the camera ray dc = ((u - cx)/fx, (v - cy)/fy, 1) with the horizontal plane (world z up)
         // through X:  z = (up_c . Xc) / (up_c . dc),  up_c = Rcw e_z,  Xc = Rcw X + tcw.  > 0 only for a point below the camera and a ray pointing down.
         inline double AnchorV2Depth(const Eigen::Matrix3d &Rcw, const Eigen::Vector3d &tcw, const Eigen::Vector3d &dc, const Eigen::Vector3d &X)
@@ -818,6 +870,59 @@ namespace ORB_SLAM3
                 const Eigen::Matrix<double, 3, 6> U = PoseTraits<PoseV>::dXc(C, up + tcw) - PoseTraits<PoseV>::dXc(C, tcw);
                 this->_jacobianOplusXi = Eigen::RowVector3d(0, 0, 1) / a;
                 this->_jacobianOplusXj = (up.transpose() * M + Xc.transpose() * U) / a - (dc.transpose() * U) / b;
+            }
+        };
+
+        // 1 Dec anchor v2.2 edge: unary on the keyframe pose; the chosen floor point X is a constant of the edge (its own visual edges are unchanged).
+        // e = log z - _measurement, z = AnchorV2Depth(Rcw, tcw, dc, X); de/dxi = (up_c^T M + Xc^T U) / a - (dc^T U) / b (the pose block of EdgePedScaleAnchorV2).
+        template <class PoseV>
+        class EdgePedScaleAnchorV22 : public g2o::BaseUnaryEdge<1, double, PoseV>
+        {
+        public:
+            EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+            Eigen::Vector3d dc = Eigen::Vector3d(0, 0, 1), X = Eigen::Vector3d::Zero();
+            EdgePedScaleAnchorV22() {}
+            bool read(std::istream &) override { return false; }
+            bool write(std::ostream &) const override { return false; }
+            double Depth() const
+            {
+                Eigen::Matrix3d Rcw;
+                Eigen::Vector3d tcw;
+                PoseTraits<PoseV>::Get(static_cast<const PoseV *>(this->_vertices[0]), Rcw, tcw);
+                return AnchorV2Depth(Rcw, tcw, dc, X);
+            }
+            void computeError() override
+            {
+                const double z = Depth();
+                this->_error(0) = std::log(z > 1e-6 ? z : 1e-6) - this->_measurement;
+            }
+            void linearizeOplus() override
+            {
+                Eigen::Matrix3d Rcw;
+                Eigen::Vector3d tcw;
+                const PoseV *C = static_cast<const PoseV *>(this->_vertices[0]);
+                PoseTraits<PoseV>::Get(C, Rcw, tcw);
+                const Eigen::Vector3d up = Rcw.col(2), Xc = Rcw * X + tcw;
+                const double a = up.dot(Xc), b = up.dot(dc);
+                const Eigen::Matrix<double, 3, 6> M = PoseTraits<PoseV>::dXc(C, Xc);
+                const Eigen::Matrix<double, 3, 6> U = PoseTraits<PoseV>::dXc(C, up + tcw) - PoseTraits<PoseV>::dXc(C, tcw);
+                this->_jacobianOplusXi = (up.transpose() * M + Xc.transpose() * U) / a - (dc.transpose() * U) / b;
+            }
+        };
+
+        // 1 Dec velocity prior: e = v (world velocity of the state), _measurement unused (zero mean); information diag(1/sh^2, 1/sh^2, 1/sz^2).
+        class EdgePedVelPrior : public g2o::BaseUnaryEdge<3, Eigen::Vector3d, VertexPedState>
+        {
+        public:
+            EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+            EdgePedVelPrior() {}
+            bool read(std::istream &) override { return false; }
+            bool write(std::ostream &) const override { return false; }
+            void computeError() override { this->_error = static_cast<const VertexPedState *>(this->_vertices[0])->v(); }
+            void linearizeOplus() override
+            {
+                this->_jacobianOplusXi.setZero();
+                this->_jacobianOplusXi.template block<3, 3>(0, 3).setIdentity();
             }
         };
 

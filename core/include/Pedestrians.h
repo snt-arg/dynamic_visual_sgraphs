@@ -140,6 +140,13 @@ namespace ORB_SLAM3
         // 30 Nov 13:00 (scale-observer feasibility): Pedestrians.ScaleAnchorLogOnly 0 | 1 (optional, default 0). 1 requires ScaleAnchor 0: the v2.1 anchor path runs in every BA
         // call (floor selection, z_map, e, gate decision; gate = ScaleAnchorGate, 0.5 when absent) and is logged to the per-edge log, but no edge is added.
         bool scaleAnchorLogOnly = false;
+        // 1 Dec (p9-final2-cand): Pedestrians.ScaleAnchorV22 0 | 1 (optional, default 0): near-person candidate (0.5 m of the foot ray, +-30 % of the stature distance x map scale),
+        // anchor edge unary on the keyframe pose with the point fixed, edges only on free keyframes. Requires ScaleAnchor 1, ScaleAnchorFloorV2 1, ScaleAnchorGate 0.
+        bool scaleAnchorV22 = false;
+        // 1 Dec: Pedestrians.VelocityPrior 0 | 1 (optional, default 0): zero-mean Gaussian on every free state's world velocity (metric graphs), sigma (h, h, z) =
+        // Pedestrians.VelocityPriorSigmaH / VelocityPriorSigmaZ (m/s, required when on). One class (moving): no static class (velocity-prior Step 2, laptop a3065a3).
+        bool velocityPrior = false;
+        double velPriorSigmaH = 0, velPriorSigmaZ = 0;
         double huberScale = 0;       // multiplies every Huber threshold of the pedestrian measurement factors (1 = the chi2-95 % values of Optimizer.cc:1994-1995)
         std::string dir;             // per-frame input directory (read by the runner, not by the library)
 

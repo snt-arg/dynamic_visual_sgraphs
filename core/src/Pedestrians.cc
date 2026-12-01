@@ -90,6 +90,29 @@ namespace ORB_SLAM3
                 std::cout << "[Pedestrians] scale anchor LOG ONLY: v2.1 selection and gate " << p.scaleAnchorGate << " logged, no edge" << std::endl;
             }
         }
+        {
+            // 1 Dec: anchor v2.2 and the velocity prior (see Pedestrians.h)
+            const cv::FileNode v22 = fs["Pedestrians.ScaleAnchorV22"];
+            p.scaleAnchorV22 = !v22.empty() && static_cast<int>(v22) != 0;
+            if (p.scaleAnchorV22)
+            {
+                if (!p.scaleAnchor || !p.scaleAnchorFloorV2)
+                    throw std::runtime_error("[Pedestrians] Pedestrians.ScaleAnchorV22 1 requires Pedestrians.ScaleAnchor 1 and Pedestrians.ScaleAnchorFloorV2 1");
+                if (p.scaleAnchorGate > 0)
+                    throw std::runtime_error("[Pedestrians] Pedestrians.ScaleAnchorV22 1 requires Pedestrians.ScaleAnchorGate 0");
+                std::cout << "[Pedestrians] scale anchor v2.2: near-person candidate, unary pose edge, free keyframes only" << std::endl;
+            }
+            const cv::FileNode vp = fs["Pedestrians.VelocityPrior"];
+            p.velocityPrior = !vp.empty() && static_cast<int>(vp) != 0;
+            if (p.velocityPrior)
+            {
+                p.velPriorSigmaH = Req(fs, "Pedestrians.VelocityPriorSigmaH");
+                p.velPriorSigmaZ = Req(fs, "Pedestrians.VelocityPriorSigmaZ");
+                if (!(p.velPriorSigmaH > 0 && p.velPriorSigmaZ > 0))
+                    throw std::runtime_error("[Pedestrians] Pedestrians.VelocityPriorSigmaH / SigmaZ must be > 0");
+                std::cout << "[Pedestrians] velocity prior: sigma_h " << p.velPriorSigmaH << " sigma_z " << p.velPriorSigmaZ << " m/s (one class)" << std::endl;
+            }
+        }
         p.rootPxSigma = Req(fs, "Pedestrians.RootPxSigma");
         p.logDepthSigma = Req(fs, "Pedestrians.LogDepthSigma");
         p.skelOverStature = Req(fs, "Pedestrians.SkeletonOverStature");

@@ -13,6 +13,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "GraphDump.h"
+#include "Thirdparty/g2o/g2o/core/robust_kernel_impl.h"
 #include <cstdlib>
 #include <Eigen/Dense>
 #include <opencv2/core/core.hpp>
@@ -148,7 +150,8 @@ static Eigen::MatrixXd Analytic(g2o::OptimizableGraph::Edge *e, int vi)
         TryMulti<EdgePedTie2>(e, vi, J) || TryMulti<EdgePedFloorContact<SE3>>(e, vi, J) || TryMulti<EdgePedFloorContact<VertexPose>>(e, vi, J) ||
         TryMulti<EdgePedFloorPx<SE3>>(e, vi, J) || TryMulti<EdgePedFloorPx<VertexPose>>(e, vi, J) ||
         TryMulti<EdgePedLevelPx<SE3>>(e, vi, J) || TryMulti<EdgePedLevelPx<VertexPose>>(e, vi, J) ||
-        TryBinary<EdgePedPointOnLevel>(e, vi, J) || TryBinary<EdgePedScaleAnchor<SE3>>(e, vi, J) || TryBinary<EdgePedScaleAnchor<VertexPose>>(e, vi, J) || TryBinary<EdgePedScaleAnchorV2<SE3>>(e, vi, J) || TryBinary<EdgePedScaleAnchorV2<VertexPose>>(e, vi, J) || TryBinary<EdgePedPlatformHeight<SE3>>(e, vi, J) || TryBinary<EdgePedPlatformHeight<VertexPose>>(e, vi, J))
+        TryBinary<EdgePedPointOnLevel>(e, vi, J) || TryBinary<EdgePedScaleAnchor<SE3>>(e, vi, J) || TryBinary<EdgePedScaleAnchor<VertexPose>>(e, vi, J) || TryBinary<EdgePedScaleAnchorV2<SE3>>(e, vi, J) || TryBinary<EdgePedScaleAnchorV2<VertexPose>>(e, vi, J) || TryBinary<EdgePedPlatformHeight<SE3>>(e, vi, J) || TryBinary<EdgePedPlatformHeight<VertexPose>>(e, vi, J) ||
+        TryUnary<EdgePedScaleAnchorV22<SE3>>(e, vi, J) || TryUnary<EdgePedScaleAnchorV22<VertexPose>>(e, vi, J) || TryUnary<EdgePedVelPrior>(e, vi, J))
         return J;
     throw std::runtime_error("unhandled edge type in Analytic()");
 }
@@ -944,6 +947,168 @@ static void AnchorV2Tests(const char *tag)
     }
 }
 
+// 1 Dec integrated build (p9-final2-cand): ScaleAnchorV22 selection and edge, VelocityPrior edge, GraphDump error-buffer restore, settings of the four keys
+template <class PoseV>
+static void Final2Tests(const char *tag)
+{
+    const std::string T = std::string(" [") + tag + "]";
+    const double th = 10.0 * M_PI / 180.0, fx = 415.7, fy = 415.7, cx = 360.0, cy = 240.0;
+    Eigen::Matrix3d Rwc_level;
+    Rwc_level.col(0) = Eigen::Vector3d(1, 0, 0);
+    Rwc_level.col(1) = Eigen::Vector3d(0, 0, -1);
+    Rwc_level.col(2) = Eigen::Vector3d(0, 1, 0);
+    Eigen::Matrix3d Rx;
+    Rx << 1, 0, 0, 0, std::cos(th), std::sin(th), 0, -std::sin(th), std::cos(th);
+    const Eigen::Matrix3d Rwc = Rwc_level * Rx, Rcw = Rwc.transpose();
+    const Eigen::Vector3d Cw(0.3, -0.2, 1.6), tcw = -Rcw * Cw;
+    const Eigen::Vector3d F(0.7, 6.0, 0.0); // the foot on the floor z = 0
+    const Eigen::Vector3d Fc = Rcw * F + tcw;
+    const Eigen::Vector3d dc(Fc(0) / Fc(2), Fc(1) / Fc(2), 1.0);
+    const Eigen::Vector3d d = (Rwc * dc).normalized();
+    const double along0 = (F - Cw).dot(d); // expected along-ray distance of the foot (s = 1)
+    // (1) v2.2 selection: a point 6 m beyond the foot along the ray is rejected; one at 1.1 x the stature distance (and 0.3 m off the ray) is accepted as the candidate
+    {
+        const Eigen::Vector3d side = d.cross(Eigen::Vector3d(0, 0, 1)).normalized();
+        const Eigen::Vector3d Pbeyond = Cw + d * (along0 + 6.0), P11 = Cw + d * (1.1 * along0) + 0.3 * side;
+        std::vector<AnchorV2Obs> obs{{Cw, d}};
+        std::vector<AnchorV2Pt> only{{7, Pbeyond}};
+        AnchorV2Sel S1 = AnchorV22Select(obs, {along0}, only, 0.5, 0.3, 0.1, 1);
+        CHECK(S1.cand[0] < 0, "v2.2 selection: a point 6 m beyond the foot is rejected" + T);
+        AnchorV2Sel S0 = AnchorV2Select(obs, only, 0.05, 0.1, 1);
+        CHECK(S0.cand[0] >= 0, "v2.2 selection: v2 would have taken that point (the case v2.2 removes)" + T);
+        std::vector<AnchorV2Pt> both{{7, Pbeyond}, {9, P11}};
+        std::vector<AnchorV2Pt> sorted;
+        AnchorV2Sel S2 = AnchorV22Select(obs, {along0}, both, 0.5, 0.3, 0.1, 1, &sorted);
+        CHECK(S2.cand[0] >= 0 && sorted[S2.cand[0]].id == 9, "v2.2 selection: the point at 1.1 x the stature distance, 0.3 m off the ray, is the candidate" + T);
+        std::vector<AnchorV2Pt> far{{9, Cw + d * (1.1 * along0) + 0.6 * side}};
+        CHECK(AnchorV22Select(obs, {along0}, far, 0.5, 0.3, 0.1, 1).cand[0] < 0, "v2.2 selection: 0.6 m off the ray is rejected (perp <= 0.5 m)" + T);
+        std::vector<AnchorV2Pt> shortp{{9, Cw + d * (0.65 * along0)}};
+        CHECK(AnchorV22Select(obs, {along0}, shortp, 0.5, 0.3, 0.1, 1).cand[0] < 0, "v2.2 selection: 0.65 x the stature distance is rejected (+-30 %)" + T);
+    }
+    // (2) v2.2 edge: unary on the pose, zero at the true foot depth, log s for a map scaled by s about the world origin with the point scaled too, Jacobian vs numeric
+    {
+        PoseV *pose = MakePose<PoseV>(Rcw, tcw);
+        const Eigen::Vector3d Pf(0.95, 6.6, 0.0);
+        EdgePedScaleAnchorV22<PoseV> e;
+        e.dc = dc;
+        e.X = Pf;
+        e.setVertex(0, pose);
+        e.setMeasurement(std::log(Fc(2)));
+        e.computeError();
+        CHECK(std::abs(e.error()(0)) < 1e-9, "v2.2 edge: zero at the true foot depth" + T);
+        CHECK(e.vertices().size() == 1, "v2.2 edge: one vertex (the pose); the point is a constant" + T);
+        PoseV *pose2 = MakePose<PoseV>(Rcw, tcw * 0.87);
+        EdgePedScaleAnchorV22<PoseV> e2;
+        e2.dc = dc;
+        e2.X = Pf * 0.87;
+        e2.setVertex(0, pose2);
+        e2.setMeasurement(std::log(Fc(2)));
+        e2.computeError();
+        CHECK(std::abs(e2.error()(0) - std::log(0.87)) < 1e-9, "v2.2 edge: a map too small by s gives e = log s" + T);
+        e.setMeasurement(std::log(Fc(2)) + 0.2);
+        CheckEdge(&e, "v2.2 edge (pitched camera)" + T);
+        // equals the pose block of the v2 edge at the same point
+        g2o::VertexSBAPointXYZ pt;
+        pt.setEstimate(Pf);
+        EdgePedScaleAnchorV2<PoseV> ev2;
+        ev2.dc = dc;
+        ev2.setVertex(0, &pt);
+        ev2.setVertex(1, pose);
+        ev2.setMeasurement(std::log(Fc(2)) + 0.2);
+        ev2.computeError();
+        e.computeError();
+        CHECK(std::abs(ev2.error()(0) - e.error()(0)) < 1e-12 && (Analytic(&ev2, 1) - Analytic(&e, 0)).cwiseAbs().maxCoeff() < 1e-12,
+              "v2.2 edge: error and pose Jacobian equal the v2 edge's pose block" + T);
+        const Eigen::Matrix3d R = RandRot();
+        PoseV *pr = MakePose<PoseV>(R, V3(0.5));
+        EdgePedScaleAnchorV22<PoseV> e3;
+        e3.dc = Eigen::Vector3d(0.05, 0.2, 1.0);
+        e3.X = R.transpose() * (Eigen::Vector3d(0.4, 0.9, 6.0) - V3(0.5));
+        e3.setVertex(0, pr);
+        e3.setMeasurement(1.7);
+        CheckEdge(&e3, "v2.2 edge (random pose)" + T);
+    }
+}
+
+static void Final2OtherTests()
+{
+    // (3) velocity prior: e = v; Jacobian [0 | I]; information diag(1/sh^2, 1/sh^2, 1/sz^2)
+    {
+        VertexPedState s;
+        Vec6 x;
+        x << 1.0, -2.0, 0.5, 0.3, -0.4, 0.05;
+        s.setEstimate(x);
+        EdgePedVelPrior e;
+        e.setVertex(0, &s);
+        e.setMeasurement(Eigen::Vector3d::Zero());
+        e.setInformation(Eigen::Vector3d(1 / (0.791 * 0.791), 1 / (0.791 * 0.791), 1 / (0.174 * 0.174)).asDiagonal());
+        e.computeError();
+        CHECK((e.error() - Eigen::Vector3d(0.3, -0.4, 0.05)).cwiseAbs().maxCoeff() < 1e-15, "velocity prior: error = state velocity");
+        CHECK(std::abs(e.chi2() - (0.09 + 0.16) / (0.791 * 0.791) - 0.0025 / (0.174 * 0.174)) < 1e-12, "velocity prior: chi2 with the h / z widths");
+        CheckEdge(&e, "velocity prior");
+        const Eigen::MatrixXd J = Analytic(&e, 0);
+        CHECK(J.leftCols(3).cwiseAbs().maxCoeff() == 0.0 && (J.rightCols(3) - Eigen::Matrix3d::Identity()).cwiseAbs().maxCoeff() == 0.0, "velocity prior: Jacobian [0 | I]");
+    }
+    // (4) graph dump: the error buffer of an edge is left exactly as it was; werr = sqrt(chi2)
+    {
+        VertexPedState s;
+        Vec6 x;
+        x << 0, 0, 0, 0.3, -0.4, 0.05;
+        s.setEstimate(x);
+        EdgePedVelPrior e;
+        e.setVertex(0, &s);
+        e.setInformation(Eigen::Matrix3d::Identity() * 4.0);
+        e.error() = Eigen::Vector3d(7.0, 8.0, 9.0); // a stale value, as g2o may leave after a rejected step
+        float werr = 0, w = 0;
+        gdump::EdgeErr(&e, werr, w);
+        CHECK(e.error() == Eigen::Vector3d(7.0, 8.0, 9.0), "graph dump: the edge's error buffer is restored bit-exactly");
+        CHECK(std::abs(werr - static_cast<float>(std::sqrt(4.0 * (0.09 + 0.16 + 0.0025)))) < 1e-6 && w == 1.f, "graph dump: whitened error and weight (no kernel)");
+        auto *rk = new g2o::RobustKernelHuber();
+        rk->setDelta(0.5);
+        e.setRobustKernel(rk);
+        gdump::EdgeErr(&e, werr, w);
+        CHECK(w > 0.f && w < 1.f && e.error() == Eigen::Vector3d(7.0, 8.0, 9.0), "graph dump: Huber weight < 1 outside the threshold, buffer restored");
+        CHECK(!gdump::On(), "graph dump: off unless Debug.GraphDump is 1");
+    }
+    // (5) settings of the four keys
+    {
+        const std::string base =
+            "%YAML:1.0\n---\nPedestrians.Enabled: 1\nPedestrians.RootPxSigma: 1.5\nPedestrians.LogDepthSigma: 0.031\nPedestrians.SkeletonOverStature: 0.9027\n"
+            "Pedestrians.StatureFixedM: 1.7\nPedestrians.Qv: 0.1386\nPedestrians.FootprintPxSigma: 2.0\nPedestrians.T1Sigma: 0.02\nPedestrians.T2Sigma: 0.1\n"
+            "Pedestrians.CRoot: 0.55\nPedestrians.CLeg: 0.55\nPedestrians.MinTrackKeyframes: 3\nPedestrians.MinStanceBoxPx: 80\nPedestrians.MinFootObservations: 2\n"
+            "Pedestrians.MinLpx: 0.0\nPedestrians.HuberScale: 1.0\nPedestrians.MaskHeightM: 1.773\nPedestrians.GateCenter: -0.0043\nPedestrians.GateSigma: 0.0417\n"
+            "Pedestrians.GateK: 0.0\nPedestrians.MotionPrior: isotropic\nPedestrians.InnovGate: 0\nPedestrians.Dir: /x\nPedestrians.FloorContact: none\nPedestrians.TrackBias: 0\n";
+        auto cfg = [&](const std::string &extra) {
+            cv::FileStorage fs(base + extra, cv::FileStorage::READ | cv::FileStorage::MEMORY);
+            return PedestrianParams::Configure(fs);
+        };
+        auto throws = [&](const std::string &extra) {
+            try { cfg(extra); } catch (const std::runtime_error &) { return true; }
+            return false;
+        };
+        const std::string a2 = "Pedestrians.ScaleAnchor: 1\nPedestrians.ScaleAnchorSigma: 0.05\nPedestrians.ScaleAnchorFloorV2: 1\n";
+        CHECK(cfg(a2) && !PedestrianParams::Get().scaleAnchorV22 && !PedestrianParams::Get().velocityPrior && !PedestrianParams::Get().scaleAnchorLogOnly,
+              "settings: the new keys are off when absent");
+        CHECK(cfg(a2 + "Pedestrians.ScaleAnchorV22: 0\nPedestrians.VelocityPrior: 0\n") && !PedestrianParams::Get().scaleAnchorV22 && !PedestrianParams::Get().velocityPrior,
+              "settings: keys written as 0 are off");
+        CHECK(cfg(a2 + "Pedestrians.ScaleAnchorV22: 1\n") && PedestrianParams::Get().scaleAnchorV22, "settings: ScaleAnchorV22 1 with ScaleAnchor 1 and FloorV2 1");
+        CHECK(throws("Pedestrians.ScaleAnchorV22: 1\n"), "settings: ScaleAnchorV22 without ScaleAnchor throws");
+        CHECK(throws(a2 + "Pedestrians.ScaleAnchorV22: 1\nPedestrians.ScaleAnchorGate: 0.5\n"), "settings: ScaleAnchorV22 with the v2.1 gate throws");
+        CHECK(throws(a2 + "Pedestrians.VelocityPrior: 1\n"), "settings: VelocityPrior 1 requires its widths");
+        CHECK(cfg(a2 + "Pedestrians.VelocityPrior: 1\nPedestrians.VelocityPriorSigmaH: 0.791\nPedestrians.VelocityPriorSigmaZ: 0.174\n") && PedestrianParams::Get().velocityPrior &&
+                  PedestrianParams::Get().velPriorSigmaH == 0.791 && PedestrianParams::Get().velPriorSigmaZ == 0.174,
+              "settings: VelocityPrior widths read");
+        CHECK(cfg("Pedestrians.ScaleAnchorLogOnly: 1\n") && PedestrianParams::Get().scaleAnchorLogOnly && PedestrianParams::Get().scaleAnchorGate == 0.5 &&
+                  PedestrianParams::Get().scaleAnchorFloorV2 && !PedestrianParams::Get().scaleAnchor,
+              "settings: LogOnly with ScaleAnchor 0 runs the v2.1 path with gate 0.5, no edge");
+        CHECK(throws(a2 + "Pedestrians.ScaleAnchorLogOnly: 1\n"), "settings: LogOnly with ScaleAnchor 1 throws");
+        cv::FileStorage g0("%YAML:1.0\n---\nDebug.GraphDump: 0\n", cv::FileStorage::READ | cv::FileStorage::MEMORY);
+        gdump::Configure(g0);
+        CHECK(!gdump::On(), "settings: Debug.GraphDump 0 is off");
+        PedestrianParams::Get() = PedestrianParams();
+    }
+}
+
 int main()
 {
     LevelTests<g2o::VertexSE3Expmap>("SE3");
@@ -1148,6 +1313,10 @@ int main()
     // 29 Nov anchor v2 gates (last, so the random draws of the earlier tests are unchanged)
     AnchorV2Tests<g2o::VertexSE3Expmap>("SE3");
     AnchorV2Tests<VertexPose>("VertexPose");
+    // 1 Dec integrated build (last, so the earlier random draws are unchanged)
+    Final2Tests<g2o::VertexSE3Expmap>("SE3");
+    Final2Tests<VertexPose>("VertexPose");
+    Final2OtherTests();
     std::cout << (failures ? "FAILED" : "ALL PASSED") << " (" << failures << " failures)" << std::endl;
     return failures ? 1 : 0;
 }

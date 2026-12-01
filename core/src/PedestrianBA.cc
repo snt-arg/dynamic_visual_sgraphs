@@ -1,5 +1,12 @@
 #include "PedestrianBA.h"
 #include "GraphDump.h"
+#include <map>
+namespace ORB_SLAM3
+{
+    // 1 Dec v2.2 map-scale store (defined below DumpCounters)
+    double V22Scale(unsigned long mapId);
+    void V22SetScale(unsigned long mapId, std::vector<double> e);
+}
 #include "PedestrianLevels.h"
 #include "PedestrianFloorGate.h"
 #include "PedestrianGate.h"
@@ -424,6 +431,8 @@ namespace ORB_SLAM3
             {
                 const double sig = P.scaleAnchorSigma;
                 std::vector<double> e0;
+                std::vector<double> v22e;
+                const unsigned long v22Map = pMap ? pMap->GetId() : 0;
                 if (!P.scaleAnchorFloorV2)
                 for (const PedGraphKF &g : kfs)
                 {
@@ -560,7 +569,15 @@ namespace ORB_SLAM3
                         }
                     }
                     std::vector<ped::AnchorV2Pt> spts;
-                    const ped::AnchorV2Sel S = ped::AnchorV2Select(ao, pts, 0.05, 0.1, 3, &spts);
+                    std::vector<double> along0;
+                    if (P.scaleAnchorV22)
+                    {
+                        // expected along-ray distance of the foot in the map frame: z_metric x s (s = map scale relative to metric = median exp(e_pre) of the previous call)
+                        const double s = V22Scale(v22Map);
+                        for (const V2Obs &q : vo)
+                            along0.push_back(q.fx * P.skelOverStature * P.statureFixedM / q.o->lpx * s * q.dc.norm());
+                    }
+                    const ped::AnchorV2Sel S = P.scaleAnchorV22 ? ped::AnchorV22Select(ao, along0, pts, 0.5, 0.3, 0.1, 3, &spts) : ped::AnchorV2Select(ao, pts, 0.05, 0.1, 3, &spts);
                     if (gdump::On()) // 30 Nov 21:30 graph dump: this call's floor candidates (per observation, before the floor test)
                         for (size_t i = 0; i < S.cand.size(); ++i)
                             if (S.cand[i] >= 0)
@@ -581,6 +598,58 @@ namespace ORB_SLAM3
                             continue;
                         }
                         const PedObs &o = *q.o;
+                        if (P.scaleAnchorV22)
+                        {
+                            // 1 Dec v2.2: unary pose edge with the point a constant; no edge on a fixed keyframe (counted, logged as <kind>_fixedkf)
+                            const bool kfFixed = q.g->fixed || q.vpose->fixed();
+                            auto *eu = new ped::EdgePedScaleAnchorV22<PoseV>();
+                            eu->dc = q.dc;
+                            eu->X = pv->estimate();
+                            eu->setVertex(0, q.vpose);
+                            eu->setMeasurement(std::log(q.fx) + std::log(P.skelOverStature) + std::log(P.statureFixedM) - std::log(o.lpx));
+                            eu->setInformation(Eigen::Matrix<double, 1, 1>::Identity() / (sig * sig));
+                            eu->computeError();
+                            const double eg = eu->error()(0);
+                            PedGraph::AnchorEdgeRec r;
+                            if (AEL().path)
+                            {
+                                const Eigen::Vector3d X = pv->estimate(), Xc = q.Rcw * X + q.tcw, Cw = -q.Rcw.transpose() * q.tcw;
+                                r.kf = q.g->kf->mnId; r.mp = spts[j].id; r.track = o.trackId; r.nSel = S.nCand; r.stamp = q.g->kf->mTimeStamp;
+                                r.zMetric = q.fx * P.skelOverStature * P.statureFixedM / o.lpx; r.zMapPre = eu->Depth(); r.ratio = r.zMapPre / Xc(2);
+                                r.footU = o.footU; r.footV = o.footV; r.footScore = o.footScore; r.lpx = o.lpx; r.maskH = o.maskH; r.rootU = o.rootU; r.rootV = o.rootV;
+                                for (int a = 0; a < 3; ++a)
+                                {
+                                    r.pc[a] = Xc(a); r.pw[a] = X(a); r.cw[a] = Cw(a);
+                                }
+                                r.e0 = eg;
+                                r.kfFixed = kfFixed;
+                            }
+                            if (kfFixed)
+                            {
+                                ++G.nAnchorNoVertex;
+                                ++G.nAnchorAccFixed;
+                                if (AEL().path)
+                                {
+                                    r.fixedKf = true;
+                                    G.anchorGatedRecs.push_back(r);
+                                }
+                                delete eu;
+                                continue;
+                            }
+                            ++G.nAnchorAccFree;
+                            v22e.push_back(eg);
+                            auto *rku = new g2o::RobustKernelHuber();
+                            rku->setDelta(kAnchorHuber);
+                            eu->setRobustKernel(rku);
+                            opt.addEdge(eu);
+                            G.anchors.push_back(eu);
+                            gdump::NoteAnchorAccepted(spts[j].id);
+                            if (AEL().path)
+                                G.anchorRecs.push_back(r);
+                            if (AL().path)
+                                e0.push_back(eg);
+                            continue;
+                        }
                         auto *ea = new ped::EdgePedScaleAnchorV2<PoseV>();
                         ea->dc = q.dc;
                         ea->setVertex(0, pv);
@@ -613,6 +682,7 @@ namespace ORB_SLAM3
                                     }
                                     r.e0 = eg;
                                     r.pass = pass;
+                                    r.kfFixed = q.g->fixed;
                                     G.anchorGatedRecs.push_back(r);
                                 }
                                 delete ea;
@@ -638,6 +708,7 @@ namespace ORB_SLAM3
                             }
                             ea->computeError();
                             r.e0 = ea->error()(0);
+                            r.kfFixed = q.g->fixed;
                             G.anchorRecs.push_back(r);
                         }
                         if (AL().path)
@@ -649,6 +720,8 @@ namespace ORB_SLAM3
                 }
                 if (AL().path)
                     AnchorStats(e0, kAnchorHuber * sig, G.anchorPre);
+                if (P.scaleAnchorV22 && !v22e.empty())
+                    V22SetScale(v22Map, v22e);
             }
             G.anchorLogged = AL().path != nullptr;
 
@@ -721,6 +794,17 @@ namespace ORB_SLAM3
                     e.v->setFixed(e.fixed);
                     opt.addVertex(e.v);
                     G.states.push_back({track, e.kf, e.v, e.fixed});
+                    if (metric && P.velocityPrior && !e.fixed)
+                    {
+                        // 1 Dec velocity prior (one class): zero-mean Gaussian on the world velocity, sigma (h, h, z)
+                        auto *ev = new ped::EdgePedVelPrior();
+                        ev->setVertex(0, e.v);
+                        ev->setMeasurement(Eigen::Vector3d::Zero());
+                        const double ih = 1.0 / (P.velPriorSigmaH * P.velPriorSigmaH), iz = 1.0 / (P.velPriorSigmaZ * P.velPriorSigmaZ);
+                        ev->setInformation(Eigen::Vector3d(ih, ih, iz).asDiagonal());
+                        opt.addEdge(ev);
+                        G.velPriors.push_back(ev);
+                    }
                 }
 
                 // 3. root reprojection (all modes) and log-range (metric)
@@ -1537,22 +1621,22 @@ namespace ORB_SLAM3
                 {
                     EL.f = std::fopen(EL.path, "w");
                     if (EL.f)
-                        std::fprintf(EL.f, "call,kind,call_stamp,kf_id,kf_stamp,track,mp_id,n_sel,z_metric,z_map_pre,z_map_post,row_ratio,e_pre,e_post,foot_u,foot_v,foot_score,lpx,mask_h,root_u,root_v,pc_x,pc_y,pc_z,pw_x,pw_y,pw_z,cw_x,cw_y,cw_z\n");
+                        std::fprintf(EL.f, "call,kind,call_stamp,kf_id,kf_stamp,track,mp_id,n_sel,z_metric,z_map_pre,z_map_post,row_ratio,e_pre,e_post,foot_u,foot_v,foot_score,lpx,mask_h,root_u,root_v,pc_x,pc_y,pc_z,pw_x,pw_y,pw_z,cw_x,cw_y,cw_z,kf_fixed\n");
                 }
                 if (EL.f)
                 {
                     for (size_t i = 0; i < g.anchors.size(); ++i)
                     {
                         const PedGraph::AnchorEdgeRec &r = g.anchorRecs[i];
-                        std::fprintf(EL.f, "%ld,%s,%.6f,%lu,%.6f,%d,%lu,%d,%.5f,%.5f,%.5f,%.5f,%.6f,%.6f,%.2f,%.2f,%.3f,%.3f,%.1f,%.2f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+                        std::fprintf(EL.f, "%ld,%s,%.6f,%lu,%.6f,%d,%lu,%d,%.5f,%.5f,%.5f,%.5f,%.6f,%.6f,%.2f,%.2f,%.3f,%.3f,%.1f,%.2f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d\n",
                                      AL().n, kind, stamp, r.kf, r.stamp, r.track, r.mp, r.nSel, r.zMetric, r.zMapPre, r.zMetric * std::exp(e1[i]), r.ratio, r.e0, e1[i], r.footU, r.footV,
-                                     r.footScore, r.lpx, r.maskH, r.rootU, r.rootV, r.pc[0], r.pc[1], r.pc[2], r.pw[0], r.pw[1], r.pw[2], r.cw[0], r.cw[1], r.cw[2]);
+                                     r.footScore, r.lpx, r.maskH, r.rootU, r.rootV, r.pc[0], r.pc[1], r.pc[2], r.pw[0], r.pw[1], r.pw[2], r.cw[0], r.cw[1], r.cw[2], r.kfFixed ? 1 : 0);
                     }
-                    const std::string kg = std::string(kind) + "_gated", kl = std::string(kind) + "_logonly";
+                    const std::string kg = std::string(kind) + "_gated", kl = std::string(kind) + "_logonly", kx = std::string(kind) + "_fixedkf";
                     for (const PedGraph::AnchorEdgeRec &r : g.anchorGatedRecs)
-                        std::fprintf(EL.f, "%ld,%s,%.6f,%lu,%.6f,%d,%lu,%d,%.5f,%.5f,%.5f,%.5f,%.6f,%.6f,%.2f,%.2f,%.3f,%.3f,%.1f,%.2f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
-                                     AL().n, r.pass ? kl.c_str() : kg.c_str(), stamp, r.kf, r.stamp, r.track, r.mp, r.nSel, r.zMetric, r.zMapPre, r.zMapPre, r.ratio, r.e0, r.e0, r.footU, r.footV,
-                                     r.footScore, r.lpx, r.maskH, r.rootU, r.rootV, r.pc[0], r.pc[1], r.pc[2], r.pw[0], r.pw[1], r.pw[2], r.cw[0], r.cw[1], r.cw[2]);
+                        std::fprintf(EL.f, "%ld,%s,%.6f,%lu,%.6f,%d,%lu,%d,%.5f,%.5f,%.5f,%.5f,%.6f,%.6f,%.2f,%.2f,%.3f,%.3f,%.1f,%.2f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d\n",
+                                     AL().n, r.fixedKf ? kx.c_str() : r.pass ? kl.c_str() : kg.c_str(), stamp, r.kf, r.stamp, r.track, r.mp, r.nSel, r.zMetric, r.zMapPre, r.zMapPre, r.ratio, r.e0, r.e0, r.footU, r.footV,
+                                     r.footScore, r.lpx, r.maskH, r.rootU, r.rootV, r.pc[0], r.pc[1], r.pc[2], r.pw[0], r.pw[1], r.pw[2], r.cw[0], r.cw[1], r.cw[2], r.kfFixed ? 1 : 0);
                     std::fflush(EL.f);
                 }
             }
@@ -1564,20 +1648,50 @@ namespace ORB_SLAM3
                 L.f = std::fopen(L.path, "w");
                 if (L.f)
                     std::fprintf(L.f, PedestrianParams::Get().scaleAnchorGate > 0 ? "call,kind,stamp,n_obs_qualifying,n_no_vertex,n_edges,e_med_pre,e_q25_pre,e_q75_pre,huber_share_pre,e_med_post,e_q25_post,e_q75_post,huber_share_post,add_to_writeback_ms,n_gated\n"
+                                 : PedestrianParams::Get().scaleAnchorV22 ? "call,kind,stamp,n_obs_qualifying,n_no_vertex,n_edges,e_med_pre,e_q25_pre,e_q75_pre,huber_share_pre,e_med_post,e_q25_post,e_q75_post,huber_share_post,add_to_writeback_ms,n_acc_free,n_acc_fixed\n"
                                                                      : "call,kind,stamp,n_obs_qualifying,n_no_vertex,n_edges,e_med_pre,e_q25_pre,e_q75_pre,huber_share_pre,e_med_post,e_q25_post,e_q75_post,huber_share_post,add_to_writeback_ms\n");
             }
             if (L.f)
             {
-                std::fprintf(L.f, PedestrianParams::Get().scaleAnchorGate > 0 ? "%ld,%s,%.6f,%d,%d,%zu,%.6f,%.6f,%.6f,%.4f,%.6f,%.6f,%.6f,%.4f,%.3f," : "%ld,%s,%.6f,%d,%d,%zu,%.6f,%.6f,%.6f,%.4f,%.6f,%.6f,%.6f,%.4f,%.3f\n",
+                std::fprintf(L.f, (PedestrianParams::Get().scaleAnchorGate > 0 || PedestrianParams::Get().scaleAnchorV22) ? "%ld,%s,%.6f,%d,%d,%zu,%.6f,%.6f,%.6f,%.4f,%.6f,%.6f,%.6f,%.4f,%.3f," : "%ld,%s,%.6f,%d,%d,%zu,%.6f,%.6f,%.6f,%.4f,%.6f,%.6f,%.6f,%.4f,%.3f\n",
                              L.n++, kind, stamp, g.nAnchorObs, g.nAnchorNoVertex, g.anchors.size(),
                              g.anchorPre[0], g.anchorPre[1], g.anchorPre[2], g.anchorPre[3], post[0], post[1], post[2], post[3], dtMs);
                 if (PedestrianParams::Get().scaleAnchorGate > 0)
                     std::fprintf(L.f, "%d\n", g.nAnchorGated);
+                else if (PedestrianParams::Get().scaleAnchorV22)
+                    std::fprintf(L.f, "%d,%d\n", g.nAnchorAccFree, g.nAnchorAccFixed);
                 std::fflush(L.f);
             }
         }
         std::lock_guard<std::mutex> lk(gLogMutex);
         gCalls.push_back(r);
+    }
+
+    // 1 Dec v2.2: map scale relative to metric (median exp(e_pre) of the last call with v2.2 edges), per map; 1 before the first call
+    namespace
+    {
+        std::mutex gV22Mutex;
+        std::map<unsigned long, double> &V22Store()
+        {
+            static std::map<unsigned long, double> m;
+            return m;
+        }
+    } // namespace
+    double V22Scale(unsigned long mapId)
+    {
+        std::lock_guard<std::mutex> lk(gV22Mutex);
+        auto it = V22Store().find(mapId);
+        return it == V22Store().end() ? 1.0 : it->second;
+    }
+    void V22SetScale(unsigned long mapId, std::vector<double> e)
+    {
+        if (e.empty())
+            return;
+        std::sort(e.begin(), e.end());
+        const size_t n = e.size();
+        const double med = n % 2 ? e[n / 2] : 0.5 * (e[n / 2 - 1] + e[n / 2]);
+        std::lock_guard<std::mutex> lk(gV22Mutex);
+        V22Store()[mapId] = std::exp(med);
     }
 
     void PedestrianBA::DumpCounters(const std::string &path)
