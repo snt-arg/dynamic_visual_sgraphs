@@ -143,7 +143,8 @@ namespace ORB_SLAM3
         // 1 Dec (p9-final2-cand): Pedestrians.ScaleAnchorV22 0 | 1 (optional, default 0): near-person candidate (0.5 m of the foot ray, +-30 % of the stature distance x map scale),
         // anchor edge unary on the keyframe pose with the point fixed, edges only on free keyframes. Requires ScaleAnchor 1, ScaleAnchorFloorV2 1, ScaleAnchorGate 0.
         bool scaleAnchorV22 = false;
-        // 1 Dec: Pedestrians.VelocityPrior 0 | 1 (optional, default 0): zero-mean Gaussian on every free state's world velocity (metric graphs), sigma (h, h, z) =
+        // 1 Dec: Pedestrians.VelocityPrior 0 | 1 (optional, default 0): zero-mean Gaussian on the world velocity of a free state without recent history in the BA (13:45
+        // amendment, PedestrianFactors.h VelPriorNeeded: no same-track predecessor in the BA, a re-initialised track, or the predecessor > 0.4 s earlier), metric graphs, sigma (h, h, z) =
         // Pedestrians.VelocityPriorSigmaH / VelocityPriorSigmaZ (m/s, required when on). One class (moving): no static class (velocity-prior Step 2, laptop a3065a3).
         bool velocityPrior = false;
         double velPriorSigmaH = 0, velPriorSigmaZ = 0;

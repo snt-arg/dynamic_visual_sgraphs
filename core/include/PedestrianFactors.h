@@ -910,6 +910,10 @@ namespace ORB_SLAM3
             }
         };
 
+        // 1 Dec 13:45: the velocity prior goes only to a state without recent history: no same-track predecessor in this BA (track start, oldest state in the window),
+        // a re-initialised track (no WNA edge to the predecessor), or a predecessor more than maxGap seconds earlier. Other states are tied to their history by the WNA prior.
+        inline bool VelPriorNeeded(bool hasPredecessor, double dtPredecessor, double maxGap = 0.4) { return !hasPredecessor || !(dtPredecessor <= maxGap); }
+
         // 1 Dec velocity prior: e = v (world velocity of the state), _measurement unused (zero mean); information diag(1/sh^2, 1/sh^2, 1/sz^2).
         class EdgePedVelPrior : public g2o::BaseUnaryEdge<3, Eigen::Vector3d, VertexPedState>
         {

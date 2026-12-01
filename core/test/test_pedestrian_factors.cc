@@ -15,6 +15,10 @@
 #include <vector>
 #include "GraphDump.h"
 #include "Thirdparty/g2o/g2o/core/robust_kernel_impl.h"
+#include "Thirdparty/g2o/g2o/core/block_solver.h"
+#include "Thirdparty/g2o/g2o/core/optimization_algorithm_levenberg.h"
+#include "Thirdparty/g2o/g2o/solvers/linear_solver_dense.h"
+#include <memory>
 #include <cstdlib>
 #include <Eigen/Dense>
 #include <opencv2/core/core.hpp>
@@ -1109,6 +1113,101 @@ static void Final2OtherTests()
     }
 }
 
+// 1 Dec 13:45: the velocity prior only without recent history; a 20-state track at 1.3 m/s is not pulled toward 0
+namespace
+{
+    class TestPosEdge : public g2o::BaseUnaryEdge<3, Eigen::Vector3d, VertexPedState>
+    {
+    public:
+        EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+        bool read(std::istream &) override { return false; }
+        bool write(std::ostream &) const override { return false; }
+        void computeError() override { _error = static_cast<const VertexPedState *>(_vertices[0])->p() - _measurement; }
+        void linearizeOplus() override
+        {
+            _jacobianOplusXi.setZero();
+            _jacobianOplusXi.template block<3, 3>(0, 0).setIdentity();
+        }
+    };
+    // returns the estimated x velocities; prior on the states for which `withPrior(i)` holds
+    template <class F>
+    std::vector<double> WalkTrack(int n, double speed, double dt, F withPrior, int &nPrior)
+    {
+        g2o::SparseOptimizer opt;
+        g2o::BlockSolverX::LinearSolverType *ls = new g2o::LinearSolverDense<g2o::BlockSolverX::PoseMatrixType>();
+        opt.setAlgorithm(new g2o::OptimizationAlgorithmLevenberg(new g2o::BlockSolverX(ls)));
+        std::vector<VertexPedState *> v;
+        nPrior = 0;
+        for (int i = 0; i < n; ++i)
+        {
+            auto *s = new VertexPedState();
+            s->setId(i);
+            Vec6 x;
+            x << speed * dt * i, 2.0, 0.0, 0.0, 0.0, 0.0; // velocity initialised at 0
+            s->setEstimate(x);
+            opt.addVertex(s);
+            v.push_back(s);
+            auto *m = new TestPosEdge();
+            m->setVertex(0, s);
+            m->setMeasurement(Eigen::Vector3d(speed * dt * i, 2.0, 0.0));
+            m->setInformation(Eigen::Matrix3d::Identity() / (0.05 * 0.05));
+            opt.addEdge(m);
+            if (i > 0)
+            {
+                auto *w = new EdgePedWna();
+                w->setVertex(0, v[i - 1]);
+                w->setVertex(1, s);
+                w->setMeasurement(Vec6::Zero());
+                w->SetDt(dt, 0.1386);
+                opt.addEdge(w);
+            }
+            if (withPrior(i))
+            {
+                ++nPrior;
+                auto *e = new EdgePedVelPrior();
+                e->setVertex(0, s);
+                e->setInformation(Eigen::Vector3d(1 / (0.791 * 0.791), 1 / (0.791 * 0.791), 1 / (0.174 * 0.174)).asDiagonal());
+                opt.addEdge(e);
+            }
+        }
+        opt.initializeOptimization();
+        opt.optimize(20);
+        std::vector<double> vx;
+        for (auto *s : v)
+            vx.push_back(s->v()(0));
+        return vx;
+    }
+} // namespace
+
+static void VelPriorHistoryTests()
+{
+    CHECK(VelPriorNeeded(false, 0.0), "velocity prior 13:45: a state without a predecessor (single state, track start, oldest in the window) gets the prior");
+    CHECK(!VelPriorNeeded(true, 0.2) && !VelPriorNeeded(true, 0.4), "velocity prior 13:45: a predecessor <= 0.4 s earlier -> no prior");
+    CHECK(VelPriorNeeded(true, 0.41) && VelPriorNeeded(true, 3.0), "velocity prior 13:45: a gap > 0.4 s -> prior");
+    const double dt = 0.2, speed = 1.3;
+    int nP = 0, nAll = 0;
+    const std::vector<double> vx = WalkTrack(20, speed, dt, [&](int i) { return VelPriorNeeded(i > 0, dt); }, nP);
+    double worst = 0, mean = 0;
+    for (double x : vx)
+    {
+        worst = std::max(worst, std::abs(x - speed));
+        mean += x / vx.size();
+    }
+    CHECK(nP == 1, "velocity prior 13:45: a 20-state track sampled every 0.2 s gets the prior on its first state only");
+    std::ostringstream ss;
+    ss << "velocity prior 13:45: 20-state track at 1.3 m/s estimated within 0.05 m/s of its speed (worst state |dv| " << worst << ")";
+    CHECK(worst <= 0.05, ss.str());
+    const std::vector<double> vxAll = WalkTrack(20, speed, dt, [](int) { return true; }, nAll);
+    double meanAll = 0;
+    for (double x : vxAll)
+        meanAll += x / vxAll.size();
+    std::cout << "info: velocity prior 13:45: 20-state track at 1.3 m/s, mean estimated speed " << mean << " (prior on the first state only) vs " << meanAll
+              << " (prior on every state, the replaced behaviour)" << std::endl;
+    int n1 = 0;
+    WalkTrack(1, speed, dt, [&](int i) { return VelPriorNeeded(i > 0, dt); }, n1);
+    CHECK(n1 == 1, "velocity prior 13:45: a single state gets the prior");
+}
+
 int main()
 {
     LevelTests<g2o::VertexSE3Expmap>("SE3");
@@ -1317,6 +1416,7 @@ int main()
     Final2Tests<g2o::VertexSE3Expmap>("SE3");
     Final2Tests<VertexPose>("VertexPose");
     Final2OtherTests();
+    VelPriorHistoryTests();
     std::cout << (failures ? "FAILED" : "ALL PASSED") << " (" << failures << " failures)" << std::endl;
     return failures ? 1 : 0;
 }

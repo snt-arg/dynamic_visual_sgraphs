@@ -794,9 +794,14 @@ namespace ORB_SLAM3
                     e.v->setFixed(e.fixed);
                     opt.addVertex(e.v);
                     G.states.push_back({track, e.kf, e.v, e.fixed});
+                    const size_t ie = static_cast<size_t>(&e - &E[0]);
                     if (metric && P.velocityPrior && !e.fixed)
+                        ++G.nVpFreeStates;
+                    if (metric && P.velocityPrior && !e.fixed &&
+                        ped::VelPriorNeeded(ie > 0 && !e.reinit, ie > 0 ? e.kf->mTimeStamp - E[ie - 1].kf->mTimeStamp : 0.0, 0.4))
                     {
-                        // 1 Dec velocity prior (one class): zero-mean Gaussian on the world velocity, sigma (h, h, z)
+                        // 1 Dec velocity prior (one class): zero-mean Gaussian on the world velocity, sigma (h, h, z); 13:45: only without recent history
+                        ++G.nVpStates;
                         auto *ev = new ped::EdgePedVelPrior();
                         ev->setVertex(0, e.v);
                         ev->setMeasurement(Eigen::Vector3d::Zero());
@@ -1647,19 +1652,24 @@ namespace ORB_SLAM3
             {
                 L.f = std::fopen(L.path, "w");
                 if (L.f)
-                    std::fprintf(L.f, PedestrianParams::Get().scaleAnchorGate > 0 ? "call,kind,stamp,n_obs_qualifying,n_no_vertex,n_edges,e_med_pre,e_q25_pre,e_q75_pre,huber_share_pre,e_med_post,e_q25_post,e_q75_post,huber_share_post,add_to_writeback_ms,n_gated\n"
-                                 : PedestrianParams::Get().scaleAnchorV22 ? "call,kind,stamp,n_obs_qualifying,n_no_vertex,n_edges,e_med_pre,e_q25_pre,e_q75_pre,huber_share_pre,e_med_post,e_q25_post,e_q75_post,huber_share_post,add_to_writeback_ms,n_acc_free,n_acc_fixed\n"
-                                                                     : "call,kind,stamp,n_obs_qualifying,n_no_vertex,n_edges,e_med_pre,e_q25_pre,e_q75_pre,huber_share_pre,e_med_post,e_q25_post,e_q75_post,huber_share_post,add_to_writeback_ms\n");
+                {
+                    const PedestrianParams &Q = PedestrianParams::Get();
+                    std::fprintf(L.f, "call,kind,stamp,n_obs_qualifying,n_no_vertex,n_edges,e_med_pre,e_q25_pre,e_q75_pre,huber_share_pre,e_med_post,e_q25_post,e_q75_post,huber_share_post,add_to_writeback_ms%s%s%s\n",
+                                 Q.scaleAnchorGate > 0 ? ",n_gated" : "", Q.scaleAnchorV22 ? ",n_acc_free,n_acc_fixed" : "", Q.velocityPrior ? ",n_vp_states,n_vp_free_states" : "");
+                }
             }
             if (L.f)
             {
-                std::fprintf(L.f, (PedestrianParams::Get().scaleAnchorGate > 0 || PedestrianParams::Get().scaleAnchorV22) ? "%ld,%s,%.6f,%d,%d,%zu,%.6f,%.6f,%.6f,%.4f,%.6f,%.6f,%.6f,%.4f,%.3f," : "%ld,%s,%.6f,%d,%d,%zu,%.6f,%.6f,%.6f,%.4f,%.6f,%.6f,%.6f,%.4f,%.3f\n",
+                std::fprintf(L.f, "%ld,%s,%.6f,%d,%d,%zu,%.6f,%.6f,%.6f,%.4f,%.6f,%.6f,%.6f,%.4f,%.3f",
                              L.n++, kind, stamp, g.nAnchorObs, g.nAnchorNoVertex, g.anchors.size(),
                              g.anchorPre[0], g.anchorPre[1], g.anchorPre[2], g.anchorPre[3], post[0], post[1], post[2], post[3], dtMs);
                 if (PedestrianParams::Get().scaleAnchorGate > 0)
-                    std::fprintf(L.f, "%d\n", g.nAnchorGated);
-                else if (PedestrianParams::Get().scaleAnchorV22)
-                    std::fprintf(L.f, "%d,%d\n", g.nAnchorAccFree, g.nAnchorAccFixed);
+                    std::fprintf(L.f, ",%d", g.nAnchorGated);
+                if (PedestrianParams::Get().scaleAnchorV22)
+                    std::fprintf(L.f, ",%d,%d", g.nAnchorAccFree, g.nAnchorAccFixed);
+                if (PedestrianParams::Get().velocityPrior)
+                    std::fprintf(L.f, ",%d,%d", g.nVpStates, g.nVpFreeStates);
+                std::fputc('\n', L.f);
                 std::fflush(L.f);
             }
         }

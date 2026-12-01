@@ -81,6 +81,7 @@ namespace ORB_SLAM3
         std::vector<AnchorEdgeRec> anchorGatedRecs;            // 30 Nov v2.1: observations rejected by Pedestrians.ScaleAnchorGate (per-edge log only)
         int nAnchorAccFree = 0, nAnchorAccFixed = 0;               // 1 Dec v2.2: accepted observations on free / on fixed keyframes (edges only on free ones)
         std::vector<g2o::OptimizableGraph::Edge *> velPriors;      // 1 Dec: velocity-prior edges (kept apart from byType, as the anchors)
+        int nVpStates = 0, nVpFreeStates = 0;                      // 1 Dec 13:45: free states that got the velocity prior / free states considered (prior on, metric)
         int nAnchorGated = 0;                                  // 30 Nov v2.1: of nAnchorNoVertex, rejected by the residual gate
         int nAnchorObs = 0, nAnchorNoVertex = 0;               // qualifying observations (T4 rule) in the window; of them, without an edge because the chosen point has no vertex in this BA
         bool anchorLogged = false;                             // a log row is pending for this call (P9_ANCHOR_LOG set)
