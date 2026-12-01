@@ -1113,6 +1113,62 @@ static void Final2OtherTests()
     }
 }
 
+// 1 Dec 13:55 track stitching: the decision rule (exactly one candidate passes) and the key
+static void StitchTests()
+{
+    const Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
+    const Eigen::Vector3d t = Eigen::Vector3d::Zero();
+    const double fx = 400, fy = 400, cx = 320, cy = 240;
+    StitchCand a;
+    a.chain = 5; a.raw = 5; a.tLast = 0.0; a.p = Eigen::Vector3d(0, 0, 5); a.v = Eigen::Vector3d(1, 0, 0); // predicted at t = 1: (1, 0, 5) -> pixel (400, 240)
+    int n = -1;
+    std::vector<StitchEval> ev;
+    CHECK(StitchDecide({a}, 1.0, R, t, fx, fy, cx, cy, 402, 241, 100, 5.1, &n, &ev) == 0 && n == 1 && ev.size() == 1 && ev[0].pass(), "stitch: one candidate inside both gates links");
+    CHECK(std::abs(ev[0].imgDist - std::sqrt(5.0)) < 1e-9 && std::abs(ev[0].logDepth - std::log(5.1 / 5.0)) < 1e-12 && std::abs(ev[0].dt - 1.0) < 1e-12, "stitch: prediction p + v dt, image distance and log depth ratio");
+    StitchCand b = a;
+    b.chain = 7; b.raw = 7; b.p = Eigen::Vector3d(0.02, 0, 5.05);
+    CHECK(StitchDecide({a, b}, 1.0, R, t, fx, fy, cx, cy, 402, 241, 100, 5.1, &n) == -1 && n == 2, "stitch: two passing candidates do not link");
+    StitchCand far = b;
+    far.p = Eigen::Vector3d(3, 0, 5); // predicted (4, 0, 5) -> pixel 640: far outside 0.5 x 100 px
+    CHECK(StitchDecide({a, far}, 1.0, R, t, fx, fy, cx, cy, 402, 241, 100, 5.1, &n) == 0 && n == 1, "stitch: one of two candidates passes -> links that one");
+    ev.clear();
+    CHECK(StitchDecide({a}, 1.0, R, t, fx, fy, cx, cy, 402, 241, 100, 7.0, &n, &ev) == -1 && n == 0 && ev[0].imgOk && !ev[0].depthOk, "stitch: depth gate fails (|log(7/5)| = 0.34 > 0.3) -> no link");
+    CHECK(StitchTest(a, 1.0, R, t, fx, fy, cx, cy, 402, 241, 100, 5.0 * std::exp(0.299)).depthOk && !StitchTest(a, 1.0, R, t, fx, fy, cx, cy, 402, 241, 100, 5.0 * std::exp(0.301)).depthOk, "stitch: depth gate at 0.3");
+    ev.clear();
+    CHECK(StitchDecide({a}, 1.0, R, t, fx, fy, cx, cy, 460, 240, 100, 5.0, &n, &ev) == -1 && !ev[0].imgOk && ev[0].depthOk, "stitch: image gate fails (60 px > 50 px) -> no link");
+    StitchCand old = a;
+    old.tLast = -1.5; old.v.setZero(); old.p = Eigen::Vector3d(1, 0, 5);
+    CHECK(StitchDecide({old}, 1.0, R, t, fx, fy, cx, cy, 400, 240, 100, 5.0, &n) == -1 && n == 0 && !StitchTest(old, 1.0, R, t, fx, fy, cx, cy, 400, 240, 100, 5.0).inGap, "stitch: a gap of 2.5 s > 2.0 s is no candidate");
+    old.tLast = -1.0;
+    CHECK(StitchDecide({old}, 1.0, R, t, fx, fy, cx, cy, 400, 240, 100, 5.0, &n) == 0, "stitch: a gap of exactly 2.0 s is a candidate");
+    StitchCand behind = a;
+    behind.p = Eigen::Vector3d(0, 0, -5); behind.v.setZero();
+    CHECK(StitchDecide({behind}, 1.0, R, t, fx, fy, cx, cy, 320, 240, 100, 5.0, &n) == -1 && n == 0, "stitch: prediction behind the camera does not pass");
+    CHECK(StitchDecide({}, 1.0, R, t, fx, fy, cx, cy, 320, 240, 100, 5.0, &n) == -1 && n == 0, "stitch: no candidate -> no link");
+    // settings: absent / 0 = off (StitchApply is never entered: key 0 is the 92984c1 code path), 1 = on
+    const std::string base =
+        "%YAML:1.0\n---\nPedestrians.Enabled: 1\nPedestrians.RootPxSigma: 1.5\nPedestrians.LogDepthSigma: 0.031\nPedestrians.SkeletonOverStature: 0.9027\n"
+        "Pedestrians.StatureFixedM: 1.7\nPedestrians.Qv: 0.1386\nPedestrians.FootprintPxSigma: 2.0\nPedestrians.T1Sigma: 0.02\nPedestrians.T2Sigma: 0.1\n"
+        "Pedestrians.CRoot: 0.55\nPedestrians.CLeg: 0.55\nPedestrians.MinTrackKeyframes: 3\nPedestrians.MinStanceBoxPx: 80\nPedestrians.MinFootObservations: 2\n"
+        "Pedestrians.MinLpx: 0.0\nPedestrians.HuberScale: 1.0\nPedestrians.MaskHeightM: 1.773\nPedestrians.GateCenter: -0.0043\nPedestrians.GateSigma: 0.0417\n"
+        "Pedestrians.GateK: 0.0\nPedestrians.MotionPrior: isotropic\nPedestrians.Dir: /x\nPedestrians.FloorContact: none\n";
+    auto cfg = [&](const std::string &extra) {
+        cv::FileStorage fs(base + extra, cv::FileStorage::READ | cv::FileStorage::MEMORY);
+        return PedestrianParams::Configure(fs);
+    };
+    auto throws = [&](const std::string &extra) {
+        try { cfg(extra); } catch (const std::runtime_error &) { return true; }
+        return false;
+    };
+    const std::string ok = "Pedestrians.InnovGate: 0\nPedestrians.TrackBias: 0\n";
+    CHECK(cfg(ok) && !PedestrianParams::Get().trackStitch, "stitch settings: off when absent");
+    CHECK(cfg(ok + "Pedestrians.TrackStitch: 0\n") && !PedestrianParams::Get().trackStitch, "stitch settings: 0 is off");
+    CHECK(cfg(ok + "Pedestrians.TrackStitch: 1\n") && PedestrianParams::Get().trackStitch, "stitch settings: 1 is on");
+    CHECK(throws("Pedestrians.InnovGate: 0\nPedestrians.TrackBias: 1\nPedestrians.BiasSigma: 0.1\nPedestrians.BiasMinContacts: 0\nPedestrians.TrackStitch: 1\n"), "stitch settings: TrackBias 1 throws");
+    CHECK(cfg("Pedestrians.InnovGate: 0\nPedestrians.TrackBias: 1\nPedestrians.BiasSigma: 0.1\nPedestrians.BiasMinContacts: 0\nPedestrians.TrackStitch: 0\n"), "stitch settings: TrackBias 1 with stitching off is accepted");
+    PedestrianParams::Get() = PedestrianParams();
+}
+
 // 1 Dec 13:45: the velocity prior only without recent history; a 20-state track at 1.3 m/s is not pulled toward 0
 namespace
 {
@@ -1423,6 +1479,7 @@ int main()
     Final2Tests<VertexPose>("VertexPose");
     Final2OtherTests();
     VelPriorHistoryTests();
+    StitchTests(); // 1 Dec 13:55 (last: no random draws)
     std::cout << (failures ? "FAILED" : "ALL PASSED") << " (" << failures << " failures)" << std::endl;
     return failures ? 1 : 0;
 }

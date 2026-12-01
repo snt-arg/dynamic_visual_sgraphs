@@ -930,6 +930,60 @@ namespace ORB_SLAM3
             }
         };
 
+        // 1 Dec 13:55 track stitching (Pedestrians.TrackStitch). A candidate is the last written-back state (p, v at tLast) of a track chain that ended at most
+        // maxGapS before the new track's first keyframe (tNew). Prediction p + v (tNew - tLast), projected with the new keyframe's pose. Gates:
+        //   image distance from the predicted root pixel to the new root pixel <= imgFrac x the new box height, and |log(z_new / z_pred)| <= maxLogDepth.
+        // StitchDecide returns the index of the candidate iff exactly one passes, else -1; `nPass` gets the number that passed.
+        struct StitchCand
+        {
+            int chain = -1;    // the candidate's chain id (root track id)
+            int raw = -1;      // raw track id of the candidate's last observation
+            double tLast = 0;  // stamp of that observation's keyframe
+            Eigen::Vector3d p = Eigen::Vector3d::Zero(), v = Eigen::Vector3d::Zero();
+        };
+        struct StitchEval
+        {
+            bool inGap = false, front = false, imgOk = false, depthOk = false;
+            double dt = 0, imgDist = 0, logDepth = 0;
+            bool pass() const { return inGap && front && imgOk && depthOk; }
+        };
+        inline StitchEval StitchTest(const StitchCand &c, double tNew, const Eigen::Matrix3d &Rcw, const Eigen::Vector3d &tcw, double fx, double fy, double cx, double cy,
+                                     double uNew, double vNew, double boxH, double zNew, double maxGapS = 2.0, double imgFrac = 0.5, double maxLogDepth = 0.3)
+        {
+            StitchEval r;
+            r.dt = tNew - c.tLast;
+            r.inGap = r.dt > 1e-6 && r.dt <= maxGapS;
+            const Eigen::Vector3d Xc = Rcw * (c.p + c.v * r.dt) + tcw;
+            r.front = Xc(2) > 1e-3 && zNew > 1e-3;
+            if (!r.front)
+                return r;
+            const double du = fx * Xc(0) / Xc(2) + cx - uNew, dv = fy * Xc(1) / Xc(2) + cy - vNew;
+            r.imgDist = std::sqrt(du * du + dv * dv);
+            r.imgOk = r.imgDist <= imgFrac * boxH;
+            r.logDepth = std::log(zNew / Xc(2));
+            r.depthOk = std::abs(r.logDepth) <= maxLogDepth;
+            return r;
+        }
+        inline int StitchDecide(const std::vector<StitchCand> &cands, double tNew, const Eigen::Matrix3d &Rcw, const Eigen::Vector3d &tcw, double fx, double fy, double cx, double cy,
+                                double uNew, double vNew, double boxH, double zNew, int *nPass = nullptr, std::vector<StitchEval> *evals = nullptr)
+        {
+            int found = -1, n = 0;
+            for (size_t i = 0; i < cands.size(); ++i)
+            {
+                const StitchEval e = StitchTest(cands[i], tNew, Rcw, tcw, fx, fy, cx, cy, uNew, vNew, boxH, zNew);
+                if (evals)
+                    evals->push_back(e);
+                if (e.pass())
+                {
+                    ++n;
+                    found = static_cast<int>(i);
+                }
+            }
+            if (nPass)
+                *nPass = n;
+            return n == 1 ? found : -1;
+        }
+
     } // namespace ped
 } // namespace ORB_SLAM3
 

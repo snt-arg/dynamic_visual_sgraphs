@@ -113,6 +113,11 @@ namespace ORB_SLAM3
                 std::cout << "[Pedestrians] velocity prior: sigma_h " << p.velPriorSigmaH << " sigma_z " << p.velPriorSigmaZ << " m/s (one class)" << std::endl;
             }
         }
+        {
+            // 1 Dec 13:55: track stitching (see Pedestrians.h); the InnovGate / TrackBias requirement is checked after those keys are read
+            const cv::FileNode ts = fs["Pedestrians.TrackStitch"];
+            p.trackStitch = !ts.empty() && static_cast<int>(ts) != 0;
+        }
         p.rootPxSigma = Req(fs, "Pedestrians.RootPxSigma");
         p.logDepthSigma = Req(fs, "Pedestrians.LogDepthSigma");
         p.skelOverStature = Req(fs, "Pedestrians.SkeletonOverStature");
@@ -323,6 +328,12 @@ namespace ORB_SLAM3
         if (p.innovGate)
             std::cout << " (chi2 " << p.innovChi2Dof2 << " / " << p.innovChi2Dof3 << ", free " << p.innovFreeKeyframes << ", reinit after " << p.innovReinitRejections << ", scale " << p.innovScale[0] << "/" << p.innovScale[1] << "/" << p.innovScale[2] << "/" << p.innovScale[3] << ", P0 pos " << p.innovP0PosXY << "/" << p.innovP0PosZ << " m, vel " << p.innovP0VelXY << "/" << p.innovP0VelZ << " m/s)";
         std::cout << std::endl;
+        if (p.trackStitch)
+        {
+            if (p.innovGate || p.trackBias)
+                throw std::runtime_error("[Pedestrians] Pedestrians.TrackStitch 1 requires Pedestrians.InnovGate 0 and Pedestrians.TrackBias 0");
+            std::cout << "[Pedestrians] track stitching ON: gap <= 2.0 s, image distance <= 0.5 x box height, |log depth ratio| <= 0.3, exactly one candidate" << std::endl;
+        }
         const cv::FileNode d = fs["Pedestrians.Dir"];
         if (d.empty())
             throw std::runtime_error("[Pedestrians] Pedestrians.Enabled is set but Pedestrians.Dir is missing from the settings file");

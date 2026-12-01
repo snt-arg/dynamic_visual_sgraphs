@@ -177,6 +177,40 @@ namespace ORB_SLAM3
         long gDetCall = 0;
         std::mutex gLogMutex;
 
+        // 1 Dec 13:55 track stitching (Pedestrians.TrackStitch 1): raw track id -> chain id (the root track it continues), decided once per raw id.
+        std::mutex gStitchMutex;
+        std::map<int, int> gStitchChain;
+        std::set<int> gStitchDecided;
+        long gStitchLinks = 0, gStitchConflicts = 0;
+        struct StitchLog
+        {
+            const char *path = nullptr;
+            std::FILE *f = nullptr;
+            StitchLog() { path = std::getenv("P9_STITCH_LOG"); }
+            std::FILE *F()
+            {
+                if (path && !f)
+                {
+                    f = std::fopen(path, "w");
+                    if (f)
+                        std::fprintf(f, "# D stamp_new kf_new raw_new metric n_cand n_pass linked_chain linked_raw dt img_dist log_depth box_h z_new\n"
+                                        "# C stamp_new raw_new cand_chain cand_raw dt front img_ok depth_ok img_dist log_depth\n"
+                                        "# X stamp kf chain raw_dropped raw_kept (two entries of one chain at one keyframe: the later-linked one is dropped)\n");
+                }
+                return f;
+            }
+        };
+        StitchLog &SL()
+        {
+            static StitchLog l;
+            return l;
+        }
+        int StitchChainOf(int raw)
+        {
+            const auto it = gStitchChain.find(raw);
+            return it == gStitchChain.end() ? raw : it->second;
+        }
+
         // R16 scale anchor (prototype): per-BA log, written only when the environment variable P9_ANCHOR_LOG names a file (opened at the first row). With the key at 0 the rows carry the
         // call time only (0 edges): the timing reference of the ON arm.
         struct AnchorLog
@@ -242,6 +276,7 @@ namespace ORB_SLAM3
             bool hasCl = false;
             bool rangeOk = true; // false: the two range cues disagree (5b.2); the nose->heel range factor is dropped, root reprojection stays
             bool reinit = false; // P9-C4: the innovation gate re-initialised the track at this measurement (no WNA edge to the preceding entry)
+            int raw = -1;        // raw tracker id of the observation (= the chain id unless track stitching linked it); states are stored under it
         };
         void Tag(PedGraph &G, PedGraph::Type ty, g2o::OptimizableGraph::Edge *e)
         {
@@ -261,6 +296,117 @@ namespace ORB_SLAM3
             if (cv::countNonZero(kf->mDistCoef) != 0)
                 throw std::runtime_error("[Pedestrians] person pixels are distortion-free measurements; the camera has distortion");
             return {kf->fx, kf->fy, kf->cx, kf->cy};
+        }
+
+        // 1 Dec 13:55 track stitching. Regroups the per-raw-track entry lists of one BA call into chains: earlier decisions first, then one decision for every raw id seen
+        // for the first time (in the order of its first keyframe, then id). A decision is taken only in a metric call (else the raw id stays its own chain). Candidates: chains
+        // of this call whose every entry is earlier than the new track's first keyframe, whose last raw id is not observed in that keyframe, ended <= 2.0 s before it, and
+        // whose last entry has a written-back state. Link iff exactly one candidate passes ped::StitchDecide.
+        void StitchApply(std::map<int, std::vector<Entry>> &tracks, bool metric)
+        {
+            const PedestrianParams &P = PedestrianParams::Get();
+            std::lock_guard<std::mutex> lk(gStitchMutex);
+            auto byTime = [](const Entry &a, const Entry &b) {
+                if (a.kf->mTimeStamp != b.kf->mTimeStamp)
+                    return a.kf->mTimeStamp < b.kf->mTimeStamp;
+                if (a.kf->mnId != b.kf->mnId)
+                    return a.kf->mnId < b.kf->mnId;
+                return a.raw < b.raw;
+            };
+            std::vector<std::pair<double, int>> fresh;
+            std::map<int, std::vector<Entry>> chains;
+            for (auto &tr : tracks)
+            {
+                if (!gStitchDecided.count(tr.first))
+                    fresh.push_back({tr.second.front().kf->mTimeStamp, tr.first});
+                std::vector<Entry> &C = chains[StitchChainOf(tr.first)];
+                C.insert(C.end(), tr.second.begin(), tr.second.end());
+            }
+            for (auto &c : chains)
+                std::sort(c.second.begin(), c.second.end(), byTime);
+            std::sort(fresh.begin(), fresh.end());
+            for (const auto &fr : fresh)
+            {
+                const int raw = fr.second;
+                gStitchDecided.insert(raw);
+                const Entry &eN = tracks[raw].front();
+                KeyFrame *kfN = eN.kf;
+                if (!metric)
+                {
+                    if (SL().F())
+                        std::fprintf(SL().F(), "D %.9f %lu %d 0 0 0 -1 -1 0 0 0 0 0\n", kfN->mTimeStamp, kfN->mnId, raw);
+                    continue;
+                }
+                std::vector<ped::StitchCand> cands;
+                for (const auto &c : chains)
+                {
+                    if (c.first == raw || c.second.empty())
+                        continue;
+                    const Entry &L = c.second.back();
+                    if (!(L.kf->mTimeStamp < kfN->mTimeStamp) || kfN->mTimeStamp - L.kf->mTimeStamp > 2.0)
+                        continue;
+                    bool seen = false;
+                    if (kfN->mpPedFrame)
+                        for (const PedObs &o : kfN->mpPedFrame->obs)
+                            seen = seen || o.trackId == L.raw;
+                    PedState ps;
+                    if (seen || !L.kf->GetPedState(L.raw, ps))
+                        continue;
+                    ped::StitchCand sc;
+                    sc.chain = c.first;
+                    sc.raw = L.raw;
+                    sc.tLast = L.kf->mTimeStamp;
+                    sc.p = ps.p;
+                    sc.v = ps.v;
+                    cands.push_back(sc);
+                }
+                const Cam cm = CameraOf(kfN);
+                const double zNew = eN.rangeOk ? cm.fx * P.skelOverStature * P.statureFixedM / eN.obs->lpx : cm.fx * P.maskHeightM / std::max(eN.obs->maskH, 1.0);
+                const Sophus::SE3f Tcw = kfN->GetPose();
+                int nPass = 0;
+                std::vector<ped::StitchEval> ev;
+                const int k = ped::StitchDecide(cands, kfN->mTimeStamp, Tcw.rotationMatrix().cast<double>(), Tcw.translation().cast<double>(), cm.fx, cm.fy, cm.cx, cm.cy,
+                                                eN.obs->rootU, eN.obs->rootV, eN.obs->maskH, zNew, &nPass, &ev);
+                if (SL().F())
+                {
+                    for (size_t i = 0; i < cands.size(); ++i)
+                        std::fprintf(SL().F(), "C %.9f %d %d %d %.6f %d %d %d %.4f %.5f\n", kfN->mTimeStamp, raw, cands[i].chain, cands[i].raw, ev[i].dt, ev[i].front ? 1 : 0,
+                                     ev[i].imgOk ? 1 : 0, ev[i].depthOk ? 1 : 0, ev[i].imgDist, ev[i].logDepth);
+                    std::fprintf(SL().F(), "D %.9f %lu %d 1 %zu %d %d %d %.6f %.4f %.5f %.2f %.4f\n", kfN->mTimeStamp, kfN->mnId, raw, cands.size(), nPass, k >= 0 ? cands[k].chain : -1,
+                                 k >= 0 ? cands[k].raw : -1, k >= 0 ? ev[k].dt : 0.0, k >= 0 ? ev[k].imgDist : 0.0, k >= 0 ? ev[k].logDepth : 0.0, eN.obs->maskH, zNew);
+                    std::fflush(SL().F());
+                }
+                if (k < 0)
+                    continue;
+                ++gStitchLinks;
+                gStitchChain[raw] = cands[k].chain;
+                std::vector<Entry> &C = chains[cands[k].chain];
+                C.insert(C.end(), chains[raw].begin(), chains[raw].end());
+                std::sort(C.begin(), C.end(), byTime);
+                chains.erase(raw);
+            }
+            // two entries of one chain at one keyframe (a linked track's old id observed again): keep the entry whose raw id is the chain id, else the earlier-linked (smaller) id
+            for (auto &c : chains)
+            {
+                std::vector<Entry> kept;
+                for (const Entry &e : c.second)
+                {
+                    if (!kept.empty() && kept.back().kf == e.kf)
+                    {
+                        Entry &prev = kept.back();
+                        const bool keepNew = (e.raw == c.first) || (prev.raw != c.first && e.raw < prev.raw);
+                        ++gStitchConflicts;
+                        if (SL().F())
+                            std::fprintf(SL().F(), "X %.9f %lu %d %d %d\n", e.kf->mTimeStamp, e.kf->mnId, c.first, keepNew ? prev.raw : e.raw, keepNew ? e.raw : prev.raw);
+                        if (keepNew)
+                            prev = e;
+                        continue;
+                    }
+                    kept.push_back(e);
+                }
+                c.second.swap(kept);
+            }
+            tracks.swap(chains);
         }
 
         template <class PoseV>
@@ -333,6 +479,7 @@ namespace ORB_SLAM3
                         continue;
                     {
                         Entry en{g.kf, g.fixed, &o, nullptr, PedClaim(), false, true};
+                        en.raw = o.trackId;
                         en.hasCl = g.kf->GetPedClaim(o.trackId, en.cl);
                         if (PedestrianParams::Get().gateK > 0 && o.maskH > 0)
                         {
@@ -344,6 +491,9 @@ namespace ORB_SLAM3
                     }
                 }
             }
+
+            if (P.trackStitch)
+                StitchApply(tracks, metric); // 1 Dec 13:55; key 0: never entered
 
             // P9-C4 prediction-based innovation gate (metric maps only): one decision per new (keyframe, track) measurement, in time order, against the
             // last written-back state of the track's preceding accepted keyframe; REJECTED measurements leave the graph (no state, no factor), a REINIT starts a new chain.
@@ -775,7 +925,7 @@ namespace ORB_SLAM3
                 {
                     const Cam c = CameraOf(e.kf);
                     PedState s;
-                    if (!e.kf->GetPedState(track, s))
+                    if (!e.kf->GetPedState(e.raw, s)) // raw id: = track unless track stitching linked this observation into another chain
                     {
                         const Eigen::Vector3d b((e.obs->rootU - c.cx) / c.fx, (e.obs->rootV - c.cy) / c.fy, 1.0);
                         // optical-axis depth z = f cL H / l_px (P9-C3b erratum: the length is inversely proportional to z, not to the ray length);
@@ -793,7 +943,7 @@ namespace ORB_SLAM3
                     e.v->setEstimate(x);
                     e.v->setFixed(e.fixed);
                     opt.addVertex(e.v);
-                    G.states.push_back({track, e.kf, e.v, e.fixed});
+                    G.states.push_back({e.raw, e.kf, e.v, e.fixed});
                     const size_t ie = static_cast<size_t>(&e - &E[0]);
                     if (metric && P.velocityPrior && !e.fixed)
                         ++G.nVpFreeStates;

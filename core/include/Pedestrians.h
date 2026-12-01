@@ -148,6 +148,10 @@ namespace ORB_SLAM3
         // Pedestrians.VelocityPriorSigmaH / VelocityPriorSigmaZ (m/s, required when on). One class (moving): no static class (velocity-prior Step 2, laptop a3065a3).
         bool velocityPrior = false;
         double velPriorSigmaH = 0, velPriorSigmaZ = 0;
+        // 1 Dec 13:55: Pedestrians.TrackStitch 0 | 1 (optional, default 0 = no new code path). 1: a new track whose first keyframe reaches a metric BA call is linked to a chain
+        // that ended <= 2.0 s earlier if exactly one such chain passes the prediction gates (PedestrianFactors.h StitchDecide); linked tracks form one chain (WNA prior over
+        // the gap); states stay stored under their raw track ids. Requires InnovGate 0 and TrackBias 0. Decisions are logged to P9_STITCH_LOG when set.
+        bool trackStitch = false;
         double huberScale = 0;       // multiplies every Huber threshold of the pedestrian measurement factors (1 = the chi2-95 % values of Optimizer.cc:1994-1995)
         std::string dir;             // per-frame input directory (read by the runner, not by the library)
 
