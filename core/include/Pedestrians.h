@@ -6,6 +6,9 @@
 #define PEDESTRIANS_H
 
 #include <array>
+#include <cmath>
+#include <cstdio>
+#include <istream>
 #include <map>
 #include <memory>
 #include <string>
@@ -150,12 +153,59 @@ namespace ORB_SLAM3
         double velPriorSigmaH = 0, velPriorSigmaZ = 0;
         double huberScale = 0;       // multiplies every Huber threshold of the pedestrian measurement factors (1 = the chi2-95 % values of Optimizer.cc:1994-1995)
         std::string dir;             // per-frame input directory (read by the runner, not by the library)
+        // 4 Dec stature oracles (diagnostic only, never a method): Pedestrians.OracleStatureDir (optional string; absent or empty = off). When set, the file
+        // <OracleStatureDir>/<last component of Pedestrians.Dir>.txt holds `track H` rows (H in metres, one row per track id); an observation of a listed track uses
+        // that H wherever the fixed stature enters a measurement (mask gate, innovation gate, initial depth, log-range, every anchor variant and its logged z_metric);
+        // other tracks keep StatureFixedM. Stance ties (EdgePedTie1/2, the c_root ground point) keep StatureFixedM, as in p9-oracle a64b866.
+        bool statureTableOn = false;
+        std::map<int, double> statureByTrack;
+        double ObsStature(int trackId) const
+        {
+            if (statureTableOn)
+            {
+                const auto it = statureByTrack.find(trackId);
+                if (it != statureByTrack.end())
+                    return it->second;
+            }
+            return statureFixedM;
+        }
 
         static PedestrianParams &Get();
         static bool Enabled() { return Get().enabled; }
         // Reads the Pedestrians.* keys; throws std::runtime_error naming the first missing key. Returns enabled.
         static bool Configure(cv::FileStorage &fs);
     };
+
+    // 4 Dec stature oracle table: `track H` rows, '#' comments and blank lines allowed; every H finite and > 0 (no plausibility bound: the oracle tables are used as given,
+    // e.g. Part A kept 21.2 m and 29.5 m recovered statures under its rule), every track id once.
+    // Returns false and sets err on a malformed table (the caller throws).
+    inline bool ParseStatureTable(std::istream &in, std::map<int, double> &out, std::string &err)
+    {
+        out.clear();
+        std::string line;
+        int n = 0;
+        while (std::getline(in, line))
+        {
+            ++n;
+            const size_t a = line.find_first_not_of(" \t\r");
+            if (a == std::string::npos || line[a] == '#')
+                continue;
+            int tid = 0;
+            double h = 0;
+            char extra = 0;
+            if (std::sscanf(line.c_str(), " %d %lf %c", &tid, &h, &extra) != 2 || !std::isfinite(h) || !(h > 0))
+            {
+                err = "line " + std::to_string(n) + ": '" + line + "' (expected `track H` with H > 0)";
+                return false;
+            }
+            if (!out.emplace(tid, h).second)
+            {
+                err = "line " + std::to_string(n) + ": track " + std::to_string(tid) + " listed twice";
+                return false;
+            }
+        }
+        return true;
+    }
 
     // P9-C4 innovation gate: the decision taken once, when a (keyframe, track) measurement first reaches a metric BA call. Persisted on the keyframe so a
     // later window does not re-decide it (the track's last written-back state moves with every solve).

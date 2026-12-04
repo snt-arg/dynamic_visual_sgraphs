@@ -327,6 +327,27 @@ namespace ORB_SLAM3
         if (d.empty())
             throw std::runtime_error("[Pedestrians] Pedestrians.Enabled is set but Pedestrians.Dir is missing from the settings file");
         p.dir = static_cast<std::string>(d);
+        {
+            // 4 Dec stature oracles (optional, diagnostic): per-track stature table for this sequence
+            const cv::FileNode od = fs["Pedestrians.OracleStatureDir"];
+            const std::string odir = od.empty() ? std::string() : static_cast<std::string>(od);
+            if (!odir.empty())
+            {
+                std::string base = p.dir;
+                while (!base.empty() && base.back() == '/')
+                    base.pop_back();
+                base = base.substr(base.find_last_of('/') + 1);
+                const std::string path = odir + "/" + base + ".txt";
+                std::ifstream tf(path);
+                if (!tf)
+                    throw std::runtime_error("[Pedestrians] OracleStatureDir set but the table is missing: " + path);
+                std::string err;
+                if (!ParseStatureTable(tf, p.statureByTrack, err))
+                    throw std::runtime_error("[Pedestrians] malformed stature table " + path + ": " + err);
+                p.statureTableOn = true;
+                std::cout << "[Pedestrians] ORACLE (diagnostic): per-track stature table " << path << ", " << p.statureByTrack.size() << " tracks (others " << p.statureFixedM << " m)" << std::endl;
+            }
+        }
         for (double v : {p.rootPxSigma, p.logDepthSigma, p.skelOverStature, p.statureFixedM, p.qv, p.footPxSigma, p.t1Sigma,
                          p.t2Sigma, p.cRoot, p.cLeg, p.huberScale})
             if (!(v > 0))

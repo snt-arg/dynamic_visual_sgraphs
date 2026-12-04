@@ -337,7 +337,7 @@ namespace ORB_SLAM3
                         if (PedestrianParams::Get().gateK > 0 && o.maskH > 0)
                         {
                             const PedestrianParams &Q = PedestrianParams::Get();
-                            const double d = std::log(Q.skelOverStature * Q.statureFixedM / o.lpx) - std::log(Q.maskHeightM / o.maskH); // f cancels
+                            const double d = std::log(Q.skelOverStature * Q.ObsStature(o.trackId) / o.lpx) - std::log(Q.maskHeightM / o.maskH); // f cancels
                             en.rangeOk = std::abs(d - Q.gateCenter) <= Q.gateK * Q.gateSigma;
                         }
                         tracks[o.trackId].push_back(en);
@@ -381,7 +381,7 @@ namespace ORB_SLAM3
                                     const double sk = P.innovScale[std::min(std::max(kAge, 3), 6) - 3];
                                     t = ped::InnovationTest(P, ps.p, ps.v, dt, Tcw.rotationMatrix().cast<double>(), Tcw.translation().cast<double>(), c.fx, c.fy, c.cx, c.cy,
                                                             e.obs->rootU, e.obs->rootV, e.rangeOk,
-                                                            std::log(c.fx) + std::log(P.skelOverStature) + std::log(P.statureFixedM) - std::log(e.obs->lpx), sk);
+                                                            std::log(c.fx) + std::log(P.skelOverStature) + std::log(P.ObsStature(e.obs->trackId)) - std::log(e.obs->lpx), sk);
                                 }
                             }
                             if (P.innovShadow)
@@ -496,7 +496,7 @@ namespace ORB_SLAM3
                         ea->setVertex(0, pv);
                         ea->setVertex(1, vpose);
                         // log z_m - log(row ratio); z_m = f cL H0 / l_px, the constants of the range factor (P.skelOverStature, P.statureFixedM)
-                        ea->setMeasurement(std::log(c.fx) + std::log(P.skelOverStature) + std::log(P.statureFixedM) - std::log(o.lpx) - std::get<2>(m));
+                        ea->setMeasurement(std::log(c.fx) + std::log(P.skelOverStature) + std::log(P.ObsStature(o.trackId)) - std::log(o.lpx) - std::get<2>(m));
                         ea->setInformation(Eigen::Matrix<double, 1, 1>::Identity() / (sig * sig));
                         auto *rk = new g2o::RobustKernelHuber();
                         rk->setDelta(kAnchorHuber);
@@ -507,7 +507,7 @@ namespace ORB_SLAM3
                         {
                             PedGraph::AnchorEdgeRec r;
                             r.kf = g.kf->mnId; r.mp = std::get<1>(m); r.track = o.trackId; r.nSel = static_cast<int>(selPts.size()); r.stamp = g.kf->mTimeStamp;
-                            r.zMetric = c.fx * P.skelOverStature * P.statureFixedM / o.lpx; r.zMapPre = std::get<0>(m); r.ratio = std::exp(std::get<2>(m));
+                            r.zMetric = c.fx * P.skelOverStature * P.ObsStature(o.trackId) / o.lpx; r.zMapPre = std::get<0>(m); r.ratio = std::exp(std::get<2>(m));
                             r.footU = o.footU; r.footV = o.footV; r.footScore = o.footScore; r.lpx = o.lpx; r.maskH = o.maskH; r.rootU = o.rootU; r.rootV = o.rootV;
                             const Eigen::Vector3d X = pv->estimate(), Xc = Rcw * X + tcw, Cw = -Rcw.transpose() * tcw;
                             for (int a = 0; a < 3; ++a)
@@ -575,7 +575,7 @@ namespace ORB_SLAM3
                         // expected along-ray distance of the foot in the map frame: z_metric x s (s = map scale relative to metric = median exp(e_pre) of the previous call)
                         const double s = V22Scale(v22Map);
                         for (const V2Obs &q : vo)
-                            along0.push_back(q.fx * P.skelOverStature * P.statureFixedM / q.o->lpx * s * q.dc.norm());
+                            along0.push_back(q.fx * P.skelOverStature * P.ObsStature(q.o->trackId) / q.o->lpx * s * q.dc.norm());
                     }
                     const ped::AnchorV2Sel S = P.scaleAnchorV22 ? ped::AnchorV22Select(ao, along0, pts, 0.5, 0.3, 0.1, 3, &spts) : ped::AnchorV2Select(ao, pts, 0.05, 0.1, 3, &spts);
                     if (gdump::On()) // 30 Nov 21:30 graph dump: this call's floor candidates (per observation, before the floor test)
@@ -606,7 +606,7 @@ namespace ORB_SLAM3
                             eu->dc = q.dc;
                             eu->X = pv->estimate();
                             eu->setVertex(0, q.vpose);
-                            eu->setMeasurement(std::log(q.fx) + std::log(P.skelOverStature) + std::log(P.statureFixedM) - std::log(o.lpx));
+                            eu->setMeasurement(std::log(q.fx) + std::log(P.skelOverStature) + std::log(P.ObsStature(o.trackId)) - std::log(o.lpx));
                             eu->setInformation(Eigen::Matrix<double, 1, 1>::Identity() / (sig * sig));
                             eu->computeError();
                             const double eg = eu->error()(0);
@@ -615,7 +615,7 @@ namespace ORB_SLAM3
                             {
                                 const Eigen::Vector3d X = pv->estimate(), Xc = q.Rcw * X + q.tcw, Cw = -q.Rcw.transpose() * q.tcw;
                                 r.kf = q.g->kf->mnId; r.mp = spts[j].id; r.track = o.trackId; r.nSel = S.nCand; r.stamp = q.g->kf->mTimeStamp;
-                                r.zMetric = q.fx * P.skelOverStature * P.statureFixedM / o.lpx; r.zMapPre = eu->Depth(); r.ratio = r.zMapPre / Xc(2);
+                                r.zMetric = q.fx * P.skelOverStature * P.ObsStature(o.trackId) / o.lpx; r.zMapPre = eu->Depth(); r.ratio = r.zMapPre / Xc(2);
                                 r.footU = o.footU; r.footV = o.footV; r.footScore = o.footScore; r.lpx = o.lpx; r.maskH = o.maskH; r.rootU = o.rootU; r.rootV = o.rootV;
                                 for (int a = 0; a < 3; ++a)
                                 {
@@ -654,7 +654,7 @@ namespace ORB_SLAM3
                         ea->dc = q.dc;
                         ea->setVertex(0, pv);
                         ea->setVertex(1, q.vpose);
-                        ea->setMeasurement(std::log(q.fx) + std::log(P.skelOverStature) + std::log(P.statureFixedM) - std::log(o.lpx));
+                        ea->setMeasurement(std::log(q.fx) + std::log(P.skelOverStature) + std::log(P.ObsStature(o.trackId)) - std::log(o.lpx));
                         ea->setInformation(Eigen::Matrix<double, 1, 1>::Identity() / (sig * sig));
                         if (P.scaleAnchorGate > 0)
                         {
@@ -674,7 +674,7 @@ namespace ORB_SLAM3
                                     PedGraph::AnchorEdgeRec r;
                                     const Eigen::Vector3d X = pv->estimate(), Xc = q.Rcw * X + q.tcw, Cw = -q.Rcw.transpose() * q.tcw;
                                     r.kf = q.g->kf->mnId; r.mp = spts[j].id; r.track = o.trackId; r.nSel = S.nCand; r.stamp = q.g->kf->mTimeStamp;
-                                    r.zMetric = q.fx * P.skelOverStature * P.statureFixedM / o.lpx; r.zMapPre = ea->Depth(); r.ratio = r.zMapPre / Xc(2);
+                                    r.zMetric = q.fx * P.skelOverStature * P.ObsStature(o.trackId) / o.lpx; r.zMapPre = ea->Depth(); r.ratio = r.zMapPre / Xc(2);
                                     r.footU = o.footU; r.footV = o.footV; r.footScore = o.footScore; r.lpx = o.lpx; r.maskH = o.maskH; r.rootU = o.rootU; r.rootV = o.rootV;
                                     for (int a = 0; a < 3; ++a)
                                     {
@@ -700,7 +700,7 @@ namespace ORB_SLAM3
                             PedGraph::AnchorEdgeRec r;
                             const Eigen::Vector3d X = pv->estimate(), Xc = q.Rcw * X + q.tcw, Cw = -q.Rcw.transpose() * q.tcw;
                             r.kf = q.g->kf->mnId; r.mp = spts[j].id; r.track = o.trackId; r.nSel = S.nCand; r.stamp = q.g->kf->mTimeStamp;
-                            r.zMetric = q.fx * P.skelOverStature * P.statureFixedM / o.lpx; r.zMapPre = ea->Depth(); r.ratio = r.zMapPre / Xc(2);
+                            r.zMetric = q.fx * P.skelOverStature * P.ObsStature(o.trackId) / o.lpx; r.zMapPre = ea->Depth(); r.ratio = r.zMapPre / Xc(2);
                             r.footU = o.footU; r.footV = o.footV; r.footScore = o.footScore; r.lpx = o.lpx; r.maskH = o.maskH; r.rootU = o.rootU; r.rootV = o.rootV;
                             for (int a = 0; a < 3; ++a)
                             {
@@ -780,7 +780,7 @@ namespace ORB_SLAM3
                         const Eigen::Vector3d b((e.obs->rootU - c.cx) / c.fx, (e.obs->rootV - c.cy) / c.fy, 1.0);
                         // optical-axis depth z = f cL H / l_px (P9-C3b erratum: the length is inversely proportional to z, not to the ray length);
                         // without a skeleton length the mask height gives an initial depth only (the estimate is refined by the BA)
-                        const double z = e.rangeOk ? (c.fx * P.skelOverStature * Hcur / e.obs->lpx)
+                        const double z = e.rangeOk ? (c.fx * P.skelOverStature * (P.statureTableOn ? P.ObsStature(e.obs->trackId) : Hcur) / e.obs->lpx)
                                                    : (c.fx * P.maskHeightM / std::max(e.obs->maskH, 1.0));
                         const Sophus::SE3f Twc = e.kf->GetPoseInverse();
                         s.p = (Twc.rotationMatrix() * (z * b).cast<float>() + Twc.translation()).cast<double>();
@@ -849,7 +849,7 @@ namespace ORB_SLAM3
                         edge->setVertex(1, vpose);
                         if (vbias)
                             edge->setVertex(2, vbias);
-                        edge->setMeasurement(std::log(c.fx) + std::log(P.skelOverStature) + std::log(P.statureFixedM) - std::log(e.obs->lpx));
+                        edge->setMeasurement(std::log(c.fx) + std::log(P.skelOverStature) + std::log(P.ObsStature(e.obs->trackId)) - std::log(e.obs->lpx));
                         edge->setInformation(Eigen::Matrix<double, 1, 1>::Identity() / (P.logDepthSigma * P.logDepthSigma));
                         auto *rk = new g2o::RobustKernelHuber();
                         rk->setDelta(kHuber1D * P.huberScale);

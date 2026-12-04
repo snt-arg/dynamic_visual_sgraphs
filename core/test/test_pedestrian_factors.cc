@@ -1214,6 +1214,35 @@ static void VelPriorHistoryTests()
     CHECK(n1 == 1, "velocity prior 13:45: a single state gets the prior");
 }
 
+
+// 4 Dec stature oracle table (p9-oracle2): parser and per-track lookup
+static void StatureTableTests()
+{
+    std::map<int, double> t;
+    std::string err;
+    {
+        std::istringstream in("# track H\n\n12 1.62\n  7 1.91 \n400 0.95\n9 21.2\n");
+        CHECK(ParseStatureTable(in, t, err) && t.size() == 4 && t[12] == 1.62 && t[7] == 1.91 && t[400] == 0.95 && t[9] == 21.2, "stature table: comments, blank lines, spaces parsed");
+    }
+    {
+        std::istringstream in("12 1.62\n12 1.70\n");
+        CHECK(!ParseStatureTable(in, t, err) && err.find("twice") != std::string::npos, "stature table: a track listed twice is rejected");
+    }
+    for (const char *bad : {"5 0\n", "5 -1.7\n", "5 nan\n", "5 inf\n", "5\n", "5 1.7 x\n", "a 1.7\n"})
+    {
+        std::istringstream in(bad);
+        CHECK(!ParseStatureTable(in, t, err), std::string("stature table: malformed row rejected: ") + bad);
+    }
+    PedestrianParams P;
+    P.statureFixedM = 1.785;
+    P.statureByTrack = {{12, 1.62}};
+    CHECK(P.ObsStature(12) == 1.785, "stature table off: every track keeps StatureFixedM (the table is ignored unless statureTableOn)");
+    P.statureTableOn = true;
+    CHECK(P.ObsStature(12) == 1.62 && P.ObsStature(13) == 1.785, "stature table on: a listed track uses its H, an unlisted one keeps StatureFixedM");
+    PedestrianParams Q;
+    CHECK(!Q.statureTableOn && Q.statureByTrack.empty(), "stature table: off by default");
+}
+
 int main()
 {
     LevelTests<g2o::VertexSE3Expmap>("SE3");
@@ -1423,6 +1452,7 @@ int main()
     Final2Tests<VertexPose>("VertexPose");
     Final2OtherTests();
     VelPriorHistoryTests();
+    StatureTableTests();
     std::cout << (failures ? "FAILED" : "ALL PASSED") << " (" << failures << " failures)" << std::endl;
     return failures ? 1 : 0;
 }
